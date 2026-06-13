@@ -3,6 +3,9 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:flunexia_app/core/auth/session_manager.dart';
+import 'package:flunexia_app/core/navigation/app_actions.dart';
+import 'package:flunexia_app/features/favorites/screens/favorites_screen.dart';
 import 'package:flunexia_app/features/profile/data/profile_repository.dart';
 import 'package:flunexia_app/features/auth/data/models/user_model.dart';
 import 'package:flunexia_app/features/auth/screens/login_screen.dart';
@@ -33,6 +36,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _isSaving = false;
   String _displayName = '';
   String _displayRole = 'Organizer';
+  String? _avatarUrl;
   Uint8List? _profileImageBytes;
 
   static const _otherOrgTypeIndex = 5;
@@ -76,6 +80,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     _emailController.text = user.email;
     _displayName = user.name;
     _displayRole = _formatRole(user.role);
+    _avatarUrl = user.avatar;
     _applyOrganizationType(user.organizationType);
   }
 
@@ -265,7 +270,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
         bottom: false,
         child: Column(
           children: [
-            _ProfileTopBar(imageBytes: _profileImageBytes),
+            _ProfileTopBar(
+              imageBytes: _profileImageBytes,
+              avatarUrl: _avatarUrl,
+            ),
             Expanded(
               child: _isLoading
                   ? const Center(
@@ -281,6 +289,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       name: _displayName,
                       role: _displayRole,
                       imageBytes: _profileImageBytes,
+                      avatarUrl: _avatarUrl,
                       onEditTap: _showImageSourceSheet,
                     ),
                     const SizedBox(height: 28),
@@ -369,6 +378,30 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     ),
                     const SizedBox(height: 16),
+                    TextButton(
+                      onPressed: () => SessionManager().logout(context),
+                      child: Text(
+                        'Log out',
+                        style: _ProfDesign.deleteLabel.copyWith(
+                          color: _ProfDesign.textDark,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const FavoritesScreen(),
+                          ),
+                        );
+                      },
+                      child: Text(
+                        'Favorite providers',
+                        style: _ProfDesign.deleteLabel.copyWith(
+                          color: _ProfDesign.primary,
+                        ),
+                      ),
+                    ),
                     TextButton(
                       onPressed: _deleteAccount,
                       child: Text(
@@ -482,9 +515,10 @@ class _ProfDesign {
 }
 
 class _ProfileTopBar extends StatelessWidget {
-  const _ProfileTopBar({this.imageBytes});
+  const _ProfileTopBar({this.imageBytes, this.avatarUrl});
 
   final Uint8List? imageBytes;
+  final String? avatarUrl;
 
   @override
   Widget build(BuildContext context) {
@@ -497,12 +531,13 @@ class _ProfileTopBar extends StatelessWidget {
               _ProfileAvatarImage(
                 size: 32,
                 imageBytes: imageBytes,
+                avatarUrl: avatarUrl,
               ),
               const SizedBox(width: 12),
               Text('Profile', style: _ProfDesign.appBarTitle),
               const Spacer(),
               IconButton(
-                onPressed: () {},
+                onPressed: () => openNotifications(context),
                 icon: const Icon(Icons.notifications_outlined),
                 color: _ProfDesign.primary,
                 iconSize: 24,
@@ -524,12 +559,14 @@ class _ProfileAvatarSection extends StatelessWidget {
     required this.role,
     required this.onEditTap,
     this.imageBytes,
+    this.avatarUrl,
   });
 
   final String name;
   final String role;
   final VoidCallback onEditTap;
   final Uint8List? imageBytes;
+  final String? avatarUrl;
 
   @override
   Widget build(BuildContext context) {
@@ -541,6 +578,7 @@ class _ProfileAvatarSection extends StatelessWidget {
             _ProfileAvatarImage(
               size: 112,
               imageBytes: imageBytes,
+              avatarUrl: avatarUrl,
               borderWidth: 4,
             ),
             Positioned(
@@ -591,16 +629,31 @@ class _ProfileAvatarImage extends StatelessWidget {
   const _ProfileAvatarImage({
     required this.size,
     this.imageBytes,
+    this.avatarUrl,
     this.borderWidth = 0,
   });
 
   final double size;
   final Uint8List? imageBytes;
+  final String? avatarUrl;
   final double borderWidth;
+
+  ImageProvider? _resolveImage() {
+    if (imageBytes != null && imageBytes!.isNotEmpty) {
+      return MemoryImage(imageBytes!);
+    }
+    if (avatarUrl != null && avatarUrl!.trim().isNotEmpty) {
+      return NetworkImage(avatarUrl!.trim());
+    }
+    return null;
+  }
 
   @override
   Widget build(BuildContext context) {
+    final image = _resolveImage();
+
     return Container(
+      key: ValueKey('${avatarUrl ?? ''}_${imageBytes?.lengthInBytes ?? 0}'),
       width: size,
       height: size,
       decoration: BoxDecoration(
@@ -609,14 +662,14 @@ class _ProfileAvatarImage extends StatelessWidget {
         border: borderWidth > 0
             ? Border.all(color: Colors.white, width: borderWidth)
             : null,
-        image: imageBytes != null
+        image: image != null
             ? DecorationImage(
-                image: MemoryImage(imageBytes!),
+                image: image,
                 fit: BoxFit.cover,
               )
             : null,
       ),
-      child: imageBytes == null
+      child: image == null
           ? Icon(
               Icons.person_outline,
               size: size * 0.45,

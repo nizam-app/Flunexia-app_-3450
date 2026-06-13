@@ -100,6 +100,26 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
+  Future<void> _handleForgotPassword() async {
+    final email = _emailController.text.trim();
+    if (email.isEmpty) {
+      _showMessage(context, 'Enter your email address first.');
+      return;
+    }
+
+    try {
+      final message = await _authRepository.forgotPassword(email: email);
+      if (!context.mounted) return;
+      _showMessage(context, message);
+    } on AuthException catch (error) {
+      if (!context.mounted) return;
+      _showMessage(context, error.message);
+    } catch (_) {
+      if (!context.mounted) return;
+      _showMessage(context, 'Could not send reset email.');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -125,6 +145,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             setState(() => _accountType = type),
                         onLogin: () => _handleLogin(context),
                         onSignUpTap: _goToRegister,
+                        onForgotPassword: _handleForgotPassword,
                         isLoading: _isLoading,
                       ),
                       const Spacer(),
@@ -280,6 +301,7 @@ class _LoginCard extends StatefulWidget {
     required this.onAccountTypeChanged,
     required this.onLogin,
     required this.onSignUpTap,
+    required this.onForgotPassword,
     required this.isLoading,
   });
 
@@ -289,6 +311,7 @@ class _LoginCard extends StatefulWidget {
   final ValueChanged<_LoginAccountType> onAccountTypeChanged;
   final VoidCallback onLogin;
   final VoidCallback onSignUpTap;
+  final VoidCallback onForgotPassword;
   final bool isLoading;
 
   @override
@@ -353,7 +376,7 @@ class _LoginCardState extends State<_LoginCard> {
               Text('Password',
                   style: _LoginDesign.fieldLabel(_LoginDesign.textGrey)),
               GestureDetector(
-                onTap: () {},
+                onTap: widget.onForgotPassword,
                 child: Text('Forgot password?',
                     style: _LoginDesign.link(_LoginDesign.primary)),
               ),

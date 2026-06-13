@@ -58,10 +58,119 @@ class OfferRepository {
     return OffersListResponse.fromJson(offersData).offers;
   }
 
+  Future<OfferModel> createOffer({
+    required String requestId,
+    required String description,
+    required num price,
+    String currency = 'EUR',
+    String? tier,
+  }) async {
+    final token = await _requireToken();
+    if (requestId.trim().isEmpty) {
+      throw TripException('Request not found.');
+    }
+
+    final body = <String, dynamic>{
+      'description': description.trim(),
+      'price': price,
+      'currency': currency.toUpperCase(),
+    };
+    if (tier != null && tier.isNotEmpty) body['tier'] = tier;
+
+    http.Response response;
+    try {
+      response = await _apiService.post(
+        ApiConstants.requestOffers(requestId.trim()),
+        body: body,
+        token: token,
+      );
+    } on http.ClientException {
+      throw TripException(
+        'Unable to connect. Please check your internet connection.',
+      );
+    }
+
+    final data = _decodeMap(response);
+    if ((response.statusCode == 200 || response.statusCode == 201) &&
+        data['success'] == true) {
+      final offerJson = data['offer'];
+      if (offerJson is Map<String, dynamic>) {
+        return OfferModel.fromJson(offerJson);
+      }
+    }
+    throw TripException(_extractErrorMessage(data, response.statusCode));
+  }
+
+  Future<OfferModel> updateOffer({
+    required String offerId,
+    required String description,
+    required num price,
+    String currency = 'EUR',
+  }) async {
+    final token = await _requireToken();
+    if (offerId.trim().isEmpty) {
+      throw TripException('Offer not found.');
+    }
+
+    http.Response response;
+    try {
+      response = await _apiService.patch(
+        ApiConstants.offerById(offerId.trim()),
+        body: {
+          'description': description.trim(),
+          'price': price,
+          'currency': currency.toUpperCase(),
+        },
+        token: token,
+      );
+    } on http.ClientException {
+      throw TripException(
+        'Unable to connect. Please check your internet connection.',
+      );
+    }
+
+    final data = _decodeMap(response);
+    if (response.statusCode == 200 && data['success'] == true) {
+      final offerJson = data['offer'];
+      if (offerJson is Map<String, dynamic>) {
+        return OfferModel.fromJson(offerJson);
+      }
+    }
+    throw TripException(_extractErrorMessage(data, response.statusCode));
+  }
+
+  Future<OfferModel?> findMyOfferForRequest(String requestId) async {
+    final offers = await fetchOffersForRequest(requestId);
+    return offers.isNotEmpty ? offers.first : null;
+  }
+
+  Future<OfferModel?> findMyOfferForTrip(String tripId) async {
+    if (tripId.trim().isEmpty) return null;
+
+    final token = await _requireToken();
+    final requestsResponse = await _get(
+      ApiConstants.requestsByTrip(tripId.trim()),
+      token,
+    );
+    final requestsData = _decodeMap(requestsResponse);
+    final requestIds = TripRequestsResponse.fromJson(requestsData).requestIds;
+
+    for (final requestId in requestIds) {
+      if (requestId.isEmpty) continue;
+      try {
+        final offer = await findMyOfferForRequest(requestId);
+        if (offer != null) return offer;
+      } catch (_) {
+        continue;
+      }
+    }
+    return null;
+  }
+
   Future<UpdateOfferStatusResponse> updateOfferStatus({
     required String offerId,
     required String status,
-    String? feedback,
+    String? rejectionReason,
   }) async {
     final token = await _requireToken();
     if (offerId.trim().isEmpty) {
@@ -69,8 +178,8 @@ class OfferRepository {
     }
 
     final body = <String, dynamic>{'status': status};
-    if (feedback != null && feedback.trim().isNotEmpty) {
-      body['feedback'] = feedback.trim();
+    if (rejectionReason != null && rejectionReason.trim().isNotEmpty) {
+      body['rejectionReason'] = rejectionReason.trim();
     }
 
     http.Response response;

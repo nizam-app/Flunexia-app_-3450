@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flunexia_app/core/app/app_bootstrap.dart';
 import 'package:flunexia_app/core/theme/app_theme.dart';
-import 'package:flunexia_app/features/auth/screens/login_screen.dart';
 
 void main() {
   runApp(const FlunexiaApp());
@@ -15,7 +15,7 @@ class FlunexiaApp extends StatelessWidget {
       title: 'Flunexia',
       theme: AppTheme.light,
       debugShowCheckedModeBanner: false,
-      home: const LoginScreen(),
+      home: const AppBootstrap(),
     );
   }
 }

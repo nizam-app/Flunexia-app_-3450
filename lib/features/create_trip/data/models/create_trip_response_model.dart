@@ -19,6 +19,33 @@ class CreateTripResponseModel {
   }
 }
 
+class TripsListResponse {
+  const TripsListResponse({
+    required this.success,
+    required this.trips,
+  });
+
+  final bool success;
+  final List<CreatedTripModel> trips;
+
+  factory TripsListResponse.fromJson(Map<String, dynamic> json) {
+    final raw = json['trips'] ?? json['data'];
+    return TripsListResponse(
+      success: json['success'] == true,
+      trips: raw is List
+          ? raw
+              .whereType<Map>()
+              .map(
+                (item) => CreatedTripModel.fromJson(
+                  Map<String, dynamic>.from(item),
+                ),
+              )
+              .toList()
+          : const [],
+    );
+  }
+}
+
 class CreatedTripModel {
   const CreatedTripModel({
     required this.id,
@@ -32,6 +59,7 @@ class CreatedTripModel {
     this.participants,
     this.budgetEstimate,
     this.budgetCurrency,
+    this.needTypes = const [],
   });
 
   final String id;
@@ -45,6 +73,7 @@ class CreatedTripModel {
   final int? participants;
   final num? budgetEstimate;
   final String? budgetCurrency;
+  final List<String> needTypes;
 
   factory CreatedTripModel.fromJson(Map<String, dynamic> json) {
     return CreatedTripModel(
@@ -59,6 +88,10 @@ class CreatedTripModel {
       participants: _readInt(json['participants']),
       budgetEstimate: _readNum(json['budgetEstimate']),
       budgetCurrency: json['budgetCurrency']?.toString(),
+      needTypes: (json['needTypes'] as List<dynamic>?)
+              ?.map((item) => item.toString())
+              .toList() ??
+          const [],
     );
   }
 

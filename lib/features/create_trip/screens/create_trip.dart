@@ -2,7 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:flunexia_app/core/navigation/app_actions.dart';
+import 'package:flunexia_app/core/utils/need_types.dart';
 import 'package:flunexia_app/features/create_trip/data/trip_repository.dart';
+import 'package:flunexia_app/features/requests/data/request_repository.dart';
+import 'package:flunexia_app/features/utils/data/utils_repository.dart';
 import 'package:flunexia_app/features/organizer Dashboard/screens/organizer_dashboard.dart';
 import 'package:flunexia_app/features/create_trip/screens/my_trips.dart';
 import 'package:flunexia_app/features/requests/screens/requests_screen.dart';
@@ -19,6 +23,8 @@ class CreateTripScreen extends StatefulWidget {
 
 class _CreateTripScreenState extends State<CreateTripScreen> {
   final _tripRepository = TripRepository();
+  final _requestRepository = RequestRepository();
+  final _utilsRepository = UtilsRepository();
   final _imagePicker = ImagePicker();
   final _budgetController = TextEditingController();
   final _titleController = TextEditingController();
@@ -30,16 +36,21 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
   String _needType = 'Transport';
   Uint8List? _coverImageBytes;
   String? _coverImageName;
+  String? _destinationPreviewUrl;
   bool _isSubmitting = false;
-  static const List<String> _needTypeOptions = [
-    'Transport',
-    'Accommodation',
-    'Food & Catering',
-    'Guide & Tour',
-    'Equipment',
-  ];
+  static const List<String> _needTypeOptions = NeedTypes.uiOptions;
 
   int _navIndex = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    _locationController.addListener(_onLocationChanged);
+  }
+
+  void _onLocationChanged() {
+    _previewDestinationImage();
+  }
 
   void _onNavSelected(int index) {
     if (index == _navIndex) return;
@@ -139,7 +150,7 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
           location: _locationController.text,
           startDate: _formatDateForApi(_dateController.text),
           participants: _participantsController.text,
-          needTypes: [_needType],
+          needTypes: [NeedTypes.toApi(_needType)],
           status: 'published',
           budgetEstimate: _budgetController.text.trim().isEmpty
               ? null
@@ -151,7 +162,26 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
 
       if (!mounted) return;
 
-      _showMessage('Trip "${response.trip.title}" published successfully.');
+      try {
+        await _requestRepository.ensureRequestsForTrip(
+          tripId: response.trip.id,
+          needTypes: [NeedTypes.toApi(_needType)],
+          message: _descriptionController.text,
+        );
+      } on TripException catch (error) {
+        if (!mounted) return;
+        _showMessage(
+          'Trip saved but suppliers cannot bid yet: ${error.message}',
+        );
+        _replaceWith(const MyTripsScreen());
+        return;
+      }
+
+      if (!mounted) return;
+
+      _showMessage(
+        'Trip "${response.trip.title}" published. Suppliers can now submit proposals.',
+      );
       _replaceWith(const MyTripsScreen());
     } on TripException catch (error) {
       if (!mounted) return;
@@ -164,6 +194,18 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
     }
   }
 
+  Future<void> _previewDestinationImage() async {
+    final location = _locationController.text.trim();
+    if (location.isEmpty) return;
+
+    try {
+      final result = await _utilsRepository.fetchDestinationImage(location);
+      if (!mounted) return;
+      setState(() => _destinationPreviewUrl =
+          result.url.isNotEmpty ? result.url : null);
+    } catch (_) {}
+  }
+
   void _showMessage(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(message)),
@@ -172,6 +214,7 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
 
   @override
   void dispose() {
+    _locationController.removeListener(_onLocationChanged);
     _budgetController.dispose();
     _titleController.dispose();
     _dateController.dispose();
@@ -271,6 +314,20 @@ class _CreateTripScreenState extends State<CreateTripScreen> {
                         prefixIcon: Icons.location_on_outlined,
                       ),
                     ),
+                    if (_destinationPreviewUrl != null &&
+                        _coverImageBytes == null) ...[
+                      const SizedBox(height: 10),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Image.network(
+                          _destinationPreviewUrl!,
+                          height: 120,
+                          width: double.infinity,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 14),
                     _FieldCard(
                       label: 'Participants',
@@ -481,7 +538,7 @@ class _CreateTripTopBar extends StatelessWidget {
               Text('Flunexia', style: _CTDesign.brandTitle),
               const Spacer(),
               IconButton(
-                onPressed: () {},
+                onPressed: () => openNotifications(context),
                 icon: const Icon(Icons.notifications_outlined),
                 color: _CTDesign.primary,
                 iconSize: 24,
@@ -930,7 +987,7 @@ class _PublishRequestButton extends StatelessWidget {
                 children: [
                   const Icon(Icons.send_rounded, size: 18, color: Colors.white),
                   const SizedBox(width: 10),
-                  Text('Publish Request', style: _CTDesign.publishLabel),
+                  Text('Publish trip', style: _CTDesign.publishLabel),
                 ],
               ),
       ),

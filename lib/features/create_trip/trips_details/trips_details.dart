@@ -1,14 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:flunexia_app/core/navigation/app_actions.dart';
 import 'package:flunexia_app/features/create_trip/data/models/create_trip_response_model.dart';
 import 'package:flunexia_app/features/create_trip/data/models/offer_model.dart';
 import 'package:flunexia_app/features/create_trip/data/offer_repository.dart';
 import 'package:flunexia_app/features/create_trip/data/trip_repository.dart';
+import 'package:flunexia_app/features/requests/data/request_repository.dart';
 import 'package:flunexia_app/features/organizer Dashboard/screens/organizer_dashboard.dart';
 import 'package:flunexia_app/features/create_trip/screens/create_trip.dart';
 import 'package:flunexia_app/features/create_trip/screens/my_trips.dart';
-import 'package:flunexia_app/features/requests/screens/requests_screen.dart';
 import 'package:flunexia_app/features/profile/screens/profile_screen.dart';
+import 'package:flunexia_app/features/requests/screens/requests_screen.dart';
 
 class TripDetailsScreen extends StatefulWidget {
   const TripDetailsScreen({
@@ -26,6 +28,7 @@ class TripDetailsScreen extends StatefulWidget {
 
 class _TripDetailsScreenState extends State<TripDetailsScreen> {
   final _tripRepository = TripRepository();
+  final _requestRepository = RequestRepository();
   final _offerRepository = OfferRepository();
   int _navIndex = 2;
   bool _isDuplicating = false;
@@ -58,6 +61,7 @@ class _TripDetailsScreenState extends State<TripDetailsScreen> {
         _trip = response.trip;
         _isLoading = false;
       });
+      await _ensureSupplierRequestsOpen();
       await _loadOffers();
     } on TripException catch (error) {
       if (!mounted) return;
@@ -71,6 +75,31 @@ class _TripDetailsScreenState extends State<TripDetailsScreen> {
         _loadError = 'Failed to load trip details. Please try again.';
         _isLoading = false;
       });
+    }
+  }
+
+  Future<void> _ensureSupplierRequestsOpen() async {
+    final trip = _trip;
+    if (trip == null || trip.id.isEmpty || trip.needTypes.isEmpty) return;
+
+    final status = trip.status.toLowerCase();
+    if (status != 'published' &&
+        status != 'scheduled' &&
+        status != 'in_progress') {
+      return;
+    }
+
+    try {
+      await _requestRepository.ensureRequestsForTrip(
+        tripId: trip.id,
+        needTypes: trip.needTypes,
+        message: trip.description,
+      );
+    } on TripException catch (error) {
+      if (!mounted) return;
+      _showMessage(error.message);
+    } catch (_) {
+      // Non-blocking — trip details still render.
     }
   }
 
@@ -133,13 +162,13 @@ class _TripDetailsScreenState extends State<TripDetailsScreen> {
       ),
     );
     if (feedback == null || !mounted) return;
-    await _updateOfferStatus(offer.id, 'rejected', feedback: feedback);
+    await _updateOfferStatus(offer.id, 'rejected', rejectionReason: feedback);
   }
 
   Future<void> _updateOfferStatus(
     String offerId,
     String status, {
-    String? feedback,
+    String? rejectionReason,
   }) async {
     if (_updatingOfferIds.contains(offerId)) return;
 
@@ -149,7 +178,7 @@ class _TripDetailsScreenState extends State<TripDetailsScreen> {
       final response = await _offerRepository.updateOfferStatus(
         offerId: offerId,
         status: status,
-        feedback: feedback,
+        rejectionReason: rejectionReason,
       );
       if (!mounted) return;
 
@@ -429,7 +458,13 @@ class _TripDetailsScreenState extends State<TripDetailsScreen> {
             style: _TDDesign.body,
           ),
           const SizedBox(height: 22),
-          const _RecommendedProvidersCard(),
+          _RecommendedProvidersCard(
+            onViewServices: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const RequestsScreen()),
+              );
+            },
+          ),
           const SizedBox(height: 22),
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
@@ -693,7 +728,7 @@ class _TripDetailsTopBar extends StatelessWidget {
                 tooltip: 'Duplicate trip',
               ),
               IconButton(
-                onPressed: () {},
+                onPressed: () => openNotifications(context),
                 icon: const Icon(Icons.notifications_outlined),
                 color: _TDDesign.primary,
                 iconSize: 22,
@@ -820,7 +855,9 @@ class _StatTile extends StatelessWidget {
 }
 
 class _RecommendedProvidersCard extends StatelessWidget {
-  const _RecommendedProvidersCard();
+  const _RecommendedProvidersCard({required this.onViewServices});
+
+  final VoidCallback onViewServices;
 
   @override
   Widget build(BuildContext context) {
@@ -888,7 +925,7 @@ class _RecommendedProvidersCard extends StatelessWidget {
                       width: double.infinity,
                       height: 40,
                       child: OutlinedButton(
-                        onPressed: () {},
+                        onPressed: onViewServices,
                         style: OutlinedButton.styleFrom(
                           side: const BorderSide(
                               color: _TDDesign.primary, width: 1.2),

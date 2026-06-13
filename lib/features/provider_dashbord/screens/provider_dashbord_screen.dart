@@ -1,8 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:flunexia_app/core/navigation/app_actions.dart';
+import 'package:flunexia_app/core/services/storage_service.dart';
+import 'package:flunexia_app/core/utils/provider_service_scope.dart';
+import 'package:flunexia_app/features/profile/data/profile_repository.dart';
+import 'package:flunexia_app/features/create_trip/data/models/offer_model.dart';
+import 'package:flunexia_app/features/create_trip/data/offer_repository.dart';
+import 'package:flunexia_app/features/offers/screens/submit_proposal_screen.dart';
+import 'package:flunexia_app/features/provider_dashbord/data/models/provider_dashboard_model.dart';
+import 'package:flunexia_app/features/provider_dashbord/data/provider_dashboard_repository.dart';
 import 'package:flunexia_app/features/provider_dashbord/screens/provider_trips_screen.dart';
 import 'package:flunexia_app/features/provider_dashbord/screens/provider_requests_screen.dart';
 import 'package:flunexia_app/features/provider_dashbord/screens/provider_profile_screen.dart';
+import 'package:flunexia_app/features/provider_dashbord/screens/provider_trip_details_screen.dart';
 
 class ProviderDashboardScreen extends StatefulWidget {
   const ProviderDashboardScreen({super.key});
@@ -15,30 +25,177 @@ class ProviderDashboardScreen extends StatefulWidget {
 }
 
 class _ProviderDashboardScreenState extends State<ProviderDashboardScreen> {
+  final _dashboardRepository = ProviderDashboardRepository();
+  final _offerRepository = OfferRepository();
+  final _profileRepository = ProfileRepository();
+  final _storageService = StorageService();
   int _navIndex = 0;
+  bool _isLoading = true;
+  int _unreadCount = 0;
+  ProviderDashboardStatsModel _stats = const ProviderDashboardStatsModel(
+    availableRequests: 0,
+    submittedOffers: 0,
+    pendingResponses: 0,
+    acceptedOffers: 0,
+    completedBookings: 0,
+    rejectedOffers: 0,
+  );
+  List<_AvailableTrip> _trips = const [];
 
-  static const _trips = [
-    _AvailableTrip(
-      title: 'Alpine Retreat',
-      client: 'Elena R.',
-      dateRange: 'Dec 12 - 15',
-      people: '4 People',
-      badge: 'New',
-      badgeStyle: _TripBadgeStyle.newRequest,
-      iconUrl:
-          'https://images.unsplash.com/photo-1519681393784-d120267933ba?w=200&q=80',
-    ),
-    _AvailableTrip(
-      title: 'Coastal Serenity',
-      client: 'Marcus K.',
-      dateRange: 'Jan 05 - 12',
-      people: '2 People',
-      badge: '2 hours ago',
-      badgeStyle: _TripBadgeStyle.timeAgo,
-      iconUrl:
-          'https://images.unsplash.com/photo-1507525428034-b723cf961d3e?w=200&q=80',
-    ),
-  ];
+  static const _defaultTripImage =
+      'https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=800&q=80';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadDashboard();
+  }
+
+  Future<void> _loadDashboard() async {
+    setState(() => _isLoading = true);
+
+    try {
+      final providerType = await ProviderServiceScope.loadProviderType(
+        storageService: _storageService,
+        profileRepository: _profileRepository,
+      );
+      final dashboard = await _dashboardRepository.fetchMobileDashboard();
+      final visibleRequests = dashboard.recentRequests
+          .where((request) => _isRequestVisibleToProvider(request, providerType))
+          .toList();
+      final myOffers = <String, OfferModel>{};
+      for (final request in visibleRequests) {
+        try {
+          final offer = await _offerRepository.findMyOfferForRequest(request.id);
+          if (offer != null) myOffers[request.id] = offer;
+        } catch (_) {}
+      }
+      if (!mounted) return;
+
+      setState(() {
+        _stats = dashboard.stats;
+        _unreadCount = dashboard.unreadCount;
+        _trips = visibleRequests
+            .map((request) => _mapRequest(request, myOffers[request.id]))
+            .toList();
+      });
+    } on ProviderDashboardException catch (error) {
+      if (!mounted) return;
+      _showMessage(error.message);
+    } catch (_) {
+      if (!mounted) return;
+      _showMessage('Failed to load dashboard. Please try again.');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  bool _isRequestVisibleToProvider(
+    ProviderDashboardRequestModel request,
+    String? providerType,
+  ) {
+    final trip = request.trip;
+    if (trip != null &&
+        ProviderServiceScope.isFullPackageBooking(
+          trip.bookingMode,
+          trip.needTypes,
+        )) {
+      return true;
+    }
+
+    return ProviderServiceScope.providerHandlesNeedType(
+      providerType,
+      request.needType,
+    );
+  }
+
+  _AvailableTrip _mapRequest(
+    ProviderDashboardRequestModel request,
+    OfferModel? myOffer,
+  ) {
+    final trip = request.trip;
+    final organizer = request.organizer;
+    final hasPendingProposal = myOffer?.isPending ?? false;
+
+    return _AvailableTrip(
+      requestId: request.id,
+      tripId: trip?.id ?? '',
+      needType: request.needType,
+      title: trip?.title.isNotEmpty == true ? trip!.title : 'Untitled Trip',
+      client: organizer?.name.isNotEmpty == true ? organizer!.name : 'Unknown',
+      dateRange: _formatDateRange(trip?.startDate, trip?.endDate),
+      people: '${trip?.participants ?? 0} People',
+      badge: hasPendingProposal
+          ? 'Proposed'
+          : _formatBadge(request.createdAt),
+      badgeStyle: hasPendingProposal
+          ? _TripBadgeStyle.proposed
+          : _badgeStyle(request.createdAt),
+      iconUrl: trip?.image ?? _defaultTripImage,
+      hasPendingProposal: hasPendingProposal,
+    );
+  }
+
+  String _formatDateRange(String? startDate, String? endDate) {
+    if (startDate == null || startDate.isEmpty) return '';
+    try {
+      final start = DateTime.parse(startDate);
+      const months = [
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      ];
+      final startStr = '${months[start.month - 1]} ${start.day}';
+      if (endDate != null && endDate.isNotEmpty) {
+        final end = DateTime.parse(endDate);
+        if (start.year == end.year && start.month == end.month) {
+          return '$startStr - ${end.day}';
+        }
+        return '$startStr - ${months[end.month - 1]} ${end.day}';
+      }
+      return '${months[start.month - 1]} ${start.day}, ${start.year}';
+    } catch (_) {
+      return startDate;
+    }
+  }
+
+  String _formatBadge(String? createdAt) {
+    if (createdAt == null || createdAt.isEmpty) return 'New';
+    try {
+      final created = DateTime.parse(createdAt);
+      final diff = DateTime.now().difference(created);
+      if (diff.inHours < 24) return 'New';
+      if (diff.inDays > 0) {
+        return '${diff.inDays} day${diff.inDays == 1 ? '' : 's'} ago';
+      }
+      if (diff.inHours > 0) {
+        return '${diff.inHours} hour${diff.inHours == 1 ? '' : 's'} ago';
+      }
+      return 'Just now';
+    } catch (_) {
+      return 'New';
+    }
+  }
+
+  _TripBadgeStyle _badgeStyle(String? createdAt) {
+    if (createdAt == null || createdAt.isEmpty) {
+      return _TripBadgeStyle.newRequest;
+    }
+    try {
+      final created = DateTime.parse(createdAt);
+      final diff = DateTime.now().difference(created);
+      return diff.inHours < 24
+          ? _TripBadgeStyle.newRequest
+          : _TripBadgeStyle.timeAgo;
+    } catch (_) {
+      return _TripBadgeStyle.newRequest;
+    }
+  }
 
   void _onNavSelected(int index) {
     if (index == _navIndex) return;
@@ -67,6 +224,43 @@ class _ProviderDashboardScreenState extends State<ProviderDashboardScreen> {
     );
   }
 
+  void _openTripDetails(_AvailableTrip trip) {
+    if (trip.tripId.isNotEmpty) {
+      Navigator.of(context)
+          .push(
+        MaterialPageRoute(
+          builder: (_) => ProviderTripDetailsScreen(
+            tripId: trip.tripId,
+            requestId: trip.requestId.isNotEmpty ? trip.requestId : null,
+          ),
+        ),
+      )
+          .then((_) {
+        if (mounted) _loadDashboard();
+      });
+      return;
+    }
+    _proposeOnRequest(trip);
+  }
+
+  Future<void> _proposeOnRequest(_AvailableTrip trip) async {
+    if (trip.requestId.isEmpty) {
+      _showMessage('Request not available.');
+      return;
+    }
+
+    final submitted = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => SubmitProposalScreen(
+          requestId: trip.requestId,
+          tripTitle: trip.title,
+          needType: trip.needType,
+        ),
+      ),
+    );
+    if (submitted == true) _loadDashboard();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -75,37 +269,55 @@ class _ProviderDashboardScreenState extends State<ProviderDashboardScreen> {
         bottom: false,
         child: Column(
           children: [
-            const _ProviderTopBar(),
+            _ProviderTopBar(unreadCount: _unreadCount),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Hello, Provider.', style: _PDDesign.greeting),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Receive trip requests and propose your services to '
-                      'potential clients instantly.',
-                      style: _PDDesign.greetingSubtitle,
-                    ),
-                    const SizedBox(height: 24),
-                    const _ProviderStatsGrid(),
-                    const SizedBox(height: 20),
-                    const _ServiceModelReminder(),
-                    const SizedBox(height: 28),
-                    const _RecentTripsHeader(),
-                    const SizedBox(height: 16),
-                    ..._trips.map(
-                      (trip) => Padding(
-                        padding: const EdgeInsets.only(bottom: 14),
-                        child: _AvailableTripCard(trip: trip),
+              child: _isLoading
+                  ? const Center(child: CircularProgressIndicator())
+                  : RefreshIndicator(
+                      onRefresh: _loadDashboard,
+                      child: SingleChildScrollView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(20, 20, 20, 16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Hello, Provider.', style: _PDDesign.greeting),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Receive trip requests and propose your services to '
+                              'potential clients instantly.',
+                              style: _PDDesign.greetingSubtitle,
+                            ),
+                            const SizedBox(height: 24),
+                            _ProviderStatsGrid(stats: _stats),
+                            const SizedBox(height: 20),
+                            const _ServiceModelReminder(),
+                            const SizedBox(height: 28),
+                            _RecentTripsHeader(
+                              onSeeAll: () =>
+                                  _replaceWith(const ProviderTripsScreen()),
+                            ),
+                            const SizedBox(height: 16),
+                            if (_trips.isEmpty)
+                              Text(
+                                'No recent available trips.',
+                                style: _PDDesign.tripMeta,
+                              )
+                            else
+                              ..._trips.map(
+                                (trip) => Padding(
+                                  padding: const EdgeInsets.only(bottom: 14),
+                                  child: _AvailableTripCard(
+                                    trip: trip,
+                                    onReview: () => _openTripDetails(trip),
+                                  ),
+                                ),
+                              ),
+                            const SizedBox(height: 8),
+                          ],
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 8),
-                  ],
-                ),
-              ),
             ),
             _ProviderBottomNav(
               selectedIndex: _navIndex,
@@ -139,6 +351,7 @@ class _PDDesign {
   static const Color statLightBlue = Color(0xFF1570EF);
 
   static const Color badgeNewBg = Color(0xFF12B76A);
+  static const Color badgeProposedBg = Color(0xFF0052CC);
   static const Color badgeTimeBg = Color(0xFFF2F4F7);
   static const Color badgeTimeText = Color(0xFF475467);
 
@@ -255,7 +468,9 @@ class _PDDesign {
 }
 
 class _ProviderTopBar extends StatelessWidget {
-  const _ProviderTopBar();
+  const _ProviderTopBar({required this.unreadCount});
+
+  final int unreadCount;
 
   @override
   Widget build(BuildContext context) {
@@ -275,13 +490,32 @@ class _ProviderTopBar extends StatelessWidget {
               const SizedBox(width: 12),
               Text('Flunexia', style: _PDDesign.brandTitle),
               const Spacer(),
-              IconButton(
-                onPressed: () {},
-                icon: const Icon(Icons.notifications_outlined),
-                color: _PDDesign.primary,
-                iconSize: 24,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  IconButton(
+                    onPressed: () => openNotifications(context),
+                    icon: const Icon(Icons.notifications_outlined),
+                    color: _PDDesign.primary,
+                    iconSize: 24,
+                    padding: EdgeInsets.zero,
+                    constraints:
+                        const BoxConstraints(minWidth: 40, minHeight: 40),
+                  ),
+                  if (unreadCount > 0)
+                    Positioned(
+                      right: 8,
+                      top: 8,
+                      child: Container(
+                        width: 8,
+                        height: 8,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFFF04438),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ],
           ),
@@ -293,7 +527,9 @@ class _ProviderTopBar extends StatelessWidget {
 }
 
 class _ProviderStatsGrid extends StatelessWidget {
-  const _ProviderStatsGrid();
+  const _ProviderStatsGrid({required this.stats});
+
+  final ProviderDashboardStatsModel stats;
 
   @override
   Widget build(BuildContext context) {
@@ -304,33 +540,33 @@ class _ProviderStatsGrid extends StatelessWidget {
       mainAxisSpacing: 12,
       crossAxisSpacing: 12,
       childAspectRatio: 0.92,
-      children: const [
+      children: [
         _StatCard(
           icon: Icons.send_outlined,
           iconColor: _PDDesign.statBlue,
-          iconBg: Color(0xFFEFF4FF),
-          value: '12',
+          iconBg: const Color(0xFFEFF4FF),
+          value: '${stats.availableRequests}',
           label: 'AVAILABLE REQUESTS',
         ),
         _StatCard(
           icon: Icons.pending_actions_outlined,
           iconColor: _PDDesign.statGreen,
-          iconBg: Color(0xFFECFDF3),
-          value: '4',
+          iconBg: const Color(0xFFECFDF3),
+          value: '${stats.pendingResponses}',
           label: 'PENDING RESPONSES',
         ),
         _StatCard(
           icon: Icons.check_circle_outline,
           iconColor: _PDDesign.statOrange,
-          iconBg: Color(0xFFFFF6ED),
-          value: '8',
+          iconBg: const Color(0xFFFFF6ED),
+          value: '${stats.acceptedOffers}',
           label: 'ACCEPTED OFFERS',
         ),
         _StatCard(
           icon: Icons.history,
           iconColor: _PDDesign.statLightBlue,
-          iconBg: Color(0xFFEFF8FF),
-          value: '42',
+          iconBg: const Color(0xFFEFF8FF),
+          value: '${stats.completedBookings}',
           label: 'COMPLETED BOOKINGS',
         ),
       ],
@@ -458,7 +694,9 @@ class _ServiceModelReminder extends StatelessWidget {
 }
 
 class _RecentTripsHeader extends StatelessWidget {
-  const _RecentTripsHeader();
+  const _RecentTripsHeader({required this.onSeeAll});
+
+  final VoidCallback onSeeAll;
 
   @override
   Widget build(BuildContext context) {
@@ -467,7 +705,7 @@ class _RecentTripsHeader extends StatelessWidget {
       children: [
         Text('Recent Available Trips', style: _PDDesign.sectionTitle),
         GestureDetector(
-          onTap: () {},
+          onTap: onSeeAll,
           child: Text('See All', style: _PDDesign.seeAll),
         ),
       ],
@@ -475,10 +713,13 @@ class _RecentTripsHeader extends StatelessWidget {
   }
 }
 
-enum _TripBadgeStyle { newRequest, timeAgo }
+enum _TripBadgeStyle { newRequest, timeAgo, proposed }
 
 class _AvailableTrip {
   const _AvailableTrip({
+    required this.requestId,
+    required this.tripId,
+    required this.needType,
     required this.title,
     required this.client,
     required this.dateRange,
@@ -486,8 +727,12 @@ class _AvailableTrip {
     required this.badge,
     required this.badgeStyle,
     required this.iconUrl,
+    required this.hasPendingProposal,
   });
 
+  final String requestId;
+  final String tripId;
+  final String needType;
   final String title;
   final String client;
   final String dateRange;
@@ -495,16 +740,35 @@ class _AvailableTrip {
   final String badge;
   final _TripBadgeStyle badgeStyle;
   final String iconUrl;
+  final bool hasPendingProposal;
 }
 
 class _AvailableTripCard extends StatelessWidget {
-  const _AvailableTripCard({required this.trip});
+  const _AvailableTripCard({
+    required this.trip,
+    required this.onReview,
+  });
 
   final _AvailableTrip trip;
+  final VoidCallback onReview;
 
   @override
   Widget build(BuildContext context) {
     final isNew = trip.badgeStyle == _TripBadgeStyle.newRequest;
+    final isProposed = trip.badgeStyle == _TripBadgeStyle.proposed;
+
+    Color badgeBg;
+    Color badgeFg;
+    if (isProposed) {
+      badgeBg = _PDDesign.badgeProposedBg;
+      badgeFg = Colors.white;
+    } else if (isNew) {
+      badgeBg = _PDDesign.badgeNewBg;
+      badgeFg = Colors.white;
+    } else {
+      badgeBg = _PDDesign.badgeTimeBg;
+      badgeFg = _PDDesign.badgeTimeText;
+    }
 
     return Container(
       width: double.infinity,
@@ -558,14 +822,12 @@ class _AvailableTripCard extends StatelessWidget {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: isNew ? _PDDesign.badgeNewBg : _PDDesign.badgeTimeBg,
+                  color: badgeBg,
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
                   trip.badge,
-                  style: _PDDesign.badgeLabel(
-                    isNew ? Colors.white : _PDDesign.badgeTimeText,
-                  ),
+                  style: _PDDesign.badgeLabel(badgeFg),
                 ),
               ),
             ],
@@ -589,15 +851,19 @@ class _AvailableTripCard extends StatelessWidget {
             width: double.infinity,
             height: 42,
             child: TextButton(
-              onPressed: () {},
+              onPressed: onReview,
               style: TextButton.styleFrom(
                 backgroundColor: _PDDesign.actionBg,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10),
                 ),
               ),
-              child: Text('Review Details & Propose',
-                  style: _PDDesign.proposeLabel),
+              child: Text(
+                trip.hasPendingProposal
+                    ? 'View My Proposal'
+                    : 'Review Details & Propose',
+                style: _PDDesign.proposeLabel,
+              ),
             ),
           ),
         ],

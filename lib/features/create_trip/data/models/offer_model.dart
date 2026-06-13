@@ -49,6 +49,8 @@ class OfferModel {
 
   bool get isRejected => status.toLowerCase() == 'rejected';
 
+  bool get isWithdrawn => status.toLowerCase() == 'withdrawn';
+
   factory OfferModel.fromJson(Map<String, dynamic> json) {
     final providerJson = json['provider'];
     return OfferModel(

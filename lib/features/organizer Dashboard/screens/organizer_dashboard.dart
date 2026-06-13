@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flunexia_app/core/navigation/app_actions.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:flunexia_app/features/organizer Dashboard/data/analytics_repository.dart';
 import 'package:flunexia_app/features/organizer Dashboard/data/models/dashboard_model.dart';
@@ -335,7 +336,7 @@ class _DashboardTopBar extends StatelessWidget {
               Text('Flunexia', style: _DashboardDesign.brandTitle),
               const Spacer(),
               IconButton(
-                onPressed: () {},
+                onPressed: () => openNotifications(context),
                 icon: const Icon(Icons.notifications_outlined),
                 color: _DashboardDesign.primary,
                 iconSize: 26,

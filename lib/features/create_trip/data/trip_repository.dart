@@ -29,6 +29,7 @@ class CreateTripRequest {
     this.budgetCurrency = 'EUR',
     this.imageBytes,
     this.imageName,
+    this.openRequests = true,
   });
 
   final String title;
@@ -42,6 +43,7 @@ class CreateTripRequest {
   final String budgetCurrency;
   final List<int>? imageBytes;
   final String? imageName;
+  final bool openRequests;
 }
 
 class TripRepository {
@@ -69,6 +71,7 @@ class TripRepository {
       'needTypes': jsonEncode(request.needTypes),
       'status': request.status,
       'budgetCurrency': request.budgetCurrency,
+      'openRequests': request.openRequests.toString(),
     };
 
     if (request.budgetEstimate != null && request.budgetEstimate!.isNotEmpty) {
@@ -126,6 +129,51 @@ class TripRepository {
     }
 
     return _parseTripResponse(response);
+  }
+
+  Future<TripsListResponse> fetchTrips({
+    int page = 1,
+    int limit = 50,
+    String? status,
+  }) async {
+    final token = await _storageService.getToken();
+    if (token == null || token.isEmpty) {
+      throw TripException('You are not logged in. Please sign in again.');
+    }
+
+    http.Response response;
+    try {
+      response = await _apiService.get(
+        ApiConstants.tripsList(page: page, limit: limit, status: status),
+        token: token,
+      );
+    } on http.ClientException {
+      throw TripException(
+        'Unable to connect. Please check your internet connection.',
+      );
+    }
+
+    if (response.body.trim().isEmpty) {
+      throw TripException('Empty server response. Please try again.');
+    }
+
+    Map<String, dynamic> data;
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is! Map<String, dynamic>) {
+        throw TripException('Invalid server response. Please try again.');
+      }
+      data = decoded;
+    } catch (error) {
+      if (error is TripException) rethrow;
+      throw TripException('Invalid server response. Please try again.');
+    }
+
+    if (response.statusCode == 200 && data['success'] == true) {
+      return TripsListResponse.fromJson(data);
+    }
+
+    throw TripException(_extractErrorMessage(data, response.statusCode));
   }
 
   Future<CreateTripResponseModel> fetchTripById(String tripId) async {
@@ -224,7 +272,7 @@ class TripRepository {
       return 'Session expired. Please sign in again.';
     }
 
-    return 'Failed to create trip. Please try again.';
+    return 'Failed to load trip. Please try again.';
   }
 
   MediaType _resolveImageContentType(List<int> bytes, String? filename) {

@@ -1,8 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:flunexia_app/core/navigation/app_actions.dart';
+import 'package:flunexia_app/core/services/storage_service.dart';
+import 'package:flunexia_app/core/utils/need_types.dart';
+import 'package:flunexia_app/core/utils/provider_service_scope.dart';
+import 'package:flunexia_app/features/profile/data/profile_repository.dart';
+import 'package:flunexia_app/features/provider_dashbord/data/models/provider_trips_model.dart';
+import 'package:flunexia_app/features/provider_dashbord/data/provider_trips_repository.dart';
 import 'package:flunexia_app/features/provider_dashbord/screens/provider_dashbord_screen.dart';
 import 'package:flunexia_app/features/provider_dashbord/screens/provider_requests_screen.dart';
 import 'package:flunexia_app/features/provider_dashbord/screens/provider_profile_screen.dart';
+import 'package:flunexia_app/features/provider_dashbord/screens/provider_trip_details_screen.dart';
 
 class ProviderTripsScreen extends StatefulWidget {
   const ProviderTripsScreen({super.key});
@@ -14,50 +22,532 @@ class ProviderTripsScreen extends StatefulWidget {
 }
 
 class _ProviderTripsScreenState extends State<ProviderTripsScreen> {
-  int _navIndex = 1;
-  int _activeChip = 0;
+  final _tripsRepository = ProviderTripsRepository();
+  final _profileRepository = ProfileRepository();
+  final _storageService = StorageService();
+  final _scrollController = ScrollController();
+  final _searchController = TextEditingController();
 
-  static const _trips = [
-    _AvailableTrip(
-      title: 'Summer Retreat 2024',
-      price: r'$4,200 Est.',
-      organizer: 'Sarah Jenkins (Organizer)',
-      dates: 'Aug 12 - Aug 18, 2024',
-      location: 'Santorini, Greece',
-      groupSize: '12 pax',
-      serviceType: 'Full Service',
-      badge: 'Urgent',
-      badgeStyle: _TripBadgeStyle.urgent,
-      imageUrl:
-          'https://images.unsplash.com/photo-1613395877344-13d4a8e0d49e?w=800&q=80',
-    ),
-    _AvailableTrip(
-      title: 'Corporate Wellness Weekend',
-      price: r'$1,850 Est.',
-      organizer: 'David Chen (Organizer)',
-      dates: 'Oct 24 - Oct 26, 2024',
-      location: 'Aspen, Colorado',
-      groupSize: '45 pax',
-      serviceType: 'Transport',
-      badge: 'Flexible',
-      badgeStyle: _TripBadgeStyle.flexible,
-      imageUrl:
-          'https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=800&q=80',
-    ),
-    _AvailableTrip(
-      title: 'Autumn Adventure',
-      price: r'$980 Est.',
-      organizer: 'Emily Blunt (Organizer)',
-      dates: 'Nov 02 - Nov 05, 2024',
-      location: 'Kyoto, Japan',
-      groupSize: '8 pax',
-      serviceType: 'Transport',
-      badge: 'New',
-      badgeStyle: _TripBadgeStyle.newTrip,
-      imageUrl:
-          'https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e?w=800&q=80',
-    ),
+  int _navIndex = 1;
+  bool _isLoading = true;
+  bool _isLoadingMore = false;
+  bool _hasMore = false;
+  int _currentPage = 1;
+  List<_AvailableTrip> _allTrips = const [];
+  String? _avatarUrl;
+  String? _providerType;
+  String? _dateFilter;
+  String? _needTypeFilter;
+  String? _groupSizeFilter;
+
+  static const _pageLimit = 20;
+  static const _defaultTripImage =
+      'https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=800&q=80';
+  static const _defaultAvatarUrl =
+      'https://images.unsplash.com/photo-1497366216548-37526070297c?w=400&q=80';
+
+  static const _dateFilterOptions = [
+    'Any Date',
+    'This Week',
+    'This Month',
+    'Next 3 Months',
   ];
+
+  static const _groupSizeOptions = [
+    'Any Size',
+    '1-10 pax',
+    '11-25 pax',
+    '26+ pax',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadTrips();
+    _loadAvatar();
+    _scrollController.addListener(_onScroll);
+    _searchController.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadAvatar() async {
+    final cachedUser = await _storageService.getUser();
+    if (mounted && cachedUser?.avatar != null && cachedUser!.avatar!.isNotEmpty) {
+      setState(() => _avatarUrl = cachedUser.avatar);
+    }
+
+    try {
+      final user = await _profileRepository.fetchProfile();
+      if (!mounted) return;
+      setState(() => _avatarUrl = user.avatar);
+    } catch (_) {}
+  }
+
+  List<_AvailableTrip> get _visibleTrips {
+    final query = _searchController.text.trim().toLowerCase();
+    return _allTrips.where((trip) {
+      if (query.isNotEmpty) {
+        final matchesSearch = trip.title.toLowerCase().contains(query) ||
+            trip.location.toLowerCase().contains(query) ||
+            trip.serviceType.toLowerCase().contains(query) ||
+            trip.needTypes.any((type) => type.toLowerCase().contains(query));
+        if (!matchesSearch) return false;
+      }
+
+      if (_needTypeFilter != null) {
+        final filter = _needTypeFilter!.toLowerCase();
+        final matchesNeedType = trip.needTypes.any(
+          (type) => type.toLowerCase() == filter,
+        );
+        if (!matchesNeedType) return false;
+      }
+
+      if (_groupSizeFilter != null) {
+        final participants = trip.participants;
+        final matchesGroupSize = switch (_groupSizeFilter) {
+          '1-10 pax' => participants >= 1 && participants <= 10,
+          '11-25 pax' => participants >= 11 && participants <= 25,
+          '26+ pax' => participants >= 26,
+          _ => true,
+        };
+        if (!matchesGroupSize) return false;
+      }
+
+      if (_dateFilter != null) {
+        if (!_matchesDateFilter(trip.startDate, _dateFilter!)) return false;
+      }
+
+      return true;
+    }).toList();
+  }
+
+  bool _matchesDateFilter(String? startDate, String filter) {
+    if (startDate == null || startDate.isEmpty) return false;
+
+    DateTime tripStart;
+    try {
+      tripStart = DateTime.parse(startDate);
+    } catch (_) {
+      return false;
+    }
+
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final tripDay = DateTime(tripStart.year, tripStart.month, tripStart.day);
+
+    switch (filter) {
+      case 'This Week':
+        final weekStart = today.subtract(Duration(days: today.weekday - 1));
+        final weekEnd = weekStart.add(const Duration(days: 6));
+        return !tripDay.isBefore(weekStart) && !tripDay.isAfter(weekEnd);
+      case 'This Month':
+        return tripStart.year == now.year && tripStart.month == now.month;
+      case 'Next 3 Months':
+        final limit = today.add(const Duration(days: 90));
+        return !tripDay.isBefore(today) && !tripDay.isAfter(limit);
+      default:
+        return true;
+    }
+  }
+
+  String get _dateChipLabel => _dateFilter ?? 'Any Date';
+
+  String get _needTypeChipLabel => _needTypeFilter ?? 'Need Type';
+
+  String get _groupSizeChipLabel => _groupSizeFilter ?? 'Group Size';
+
+  bool get _hasActiveFilters =>
+      _dateFilter != null ||
+      _needTypeFilter != null ||
+      _groupSizeFilter != null ||
+      _searchController.text.trim().isNotEmpty;
+
+  Future<void> _showDateFilterSheet() async {
+    final selected = await _showFilterSheet(
+      title: 'Filter by date',
+      options: _dateFilterOptions,
+      selected: _dateFilter ?? 'Any Date',
+    );
+    if (!mounted || selected == null) return;
+
+    setState(() {
+      _dateFilter = selected == 'Any Date' ? null : selected;
+    });
+  }
+
+  Future<void> _showNeedTypeFilterSheet() async {
+    final options = ['Any Type', ...NeedTypes.uiOptions];
+    final selected = await _showFilterSheet(
+      title: 'Filter by need type',
+      options: options,
+      selected: _needTypeFilter ?? 'Any Type',
+    );
+    if (!mounted || selected == null) return;
+
+    setState(() {
+      _needTypeFilter = selected == 'Any Type' ? null : selected;
+    });
+  }
+
+  Future<void> _showGroupSizeFilterSheet() async {
+    final selected = await _showFilterSheet(
+      title: 'Filter by group size',
+      options: _groupSizeOptions,
+      selected: _groupSizeFilter ?? 'Any Size',
+    );
+    if (!mounted || selected == null) return;
+
+    setState(() {
+      _groupSizeFilter = selected == 'Any Size' ? null : selected;
+    });
+  }
+
+  Future<void> _showAllFiltersSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Filters', style: _PTDesign.heading.copyWith(fontSize: 18)),
+                const SizedBox(height: 16),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.calendar_today_outlined),
+                  title: const Text('Date'),
+                  subtitle: Text(_dateChipLabel),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.pop(context);
+                    _showDateFilterSheet();
+                  },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.category_outlined),
+                  title: const Text('Need Type'),
+                  subtitle: Text(_needTypeChipLabel),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.pop(context);
+                    _showNeedTypeFilterSheet();
+                  },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.groups_outlined),
+                  title: const Text('Group Size'),
+                  subtitle: Text(_groupSizeChipLabel),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () {
+                    Navigator.pop(context);
+                    _showGroupSizeFilterSheet();
+                  },
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton(
+                    onPressed: _hasActiveFilters
+                        ? () {
+                            setState(() {
+                              _dateFilter = null;
+                              _needTypeFilter = null;
+                              _groupSizeFilter = null;
+                              _searchController.clear();
+                            });
+                            Navigator.pop(context);
+                          }
+                        : null,
+                    child: const Text('Reset filters'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<String?> _showFilterSheet({
+    required String title,
+    required List<String> options,
+    required String selected,
+  }) {
+    return showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      title,
+                      style: _PTDesign.cardTitle,
+                    ),
+                  ),
+                ),
+                ...options.map(
+                  (option) => ListTile(
+                    title: Text(option),
+                    trailing: option == selected
+                        ? const Icon(Icons.check, color: _PTDesign.primary)
+                        : null,
+                    onTap: () => Navigator.pop(context, option),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _onScroll() {
+    if (!_hasMore || _isLoadingMore || _isLoading) return;
+    if (_scrollController.position.pixels >=
+        _scrollController.position.maxScrollExtent - 200) {
+      _loadMoreTrips();
+    }
+  }
+
+  Future<void> _loadTrips({bool refresh = false}) async {
+    if (!refresh) setState(() => _isLoading = true);
+
+    try {
+      final providerType = await ProviderServiceScope.loadProviderType(
+        storageService: _storageService,
+        profileRepository: _profileRepository,
+      );
+      final response = await _tripsRepository.fetchTrips(
+        page: 1,
+        limit: _pageLimit,
+      );
+      if (!mounted) return;
+
+      setState(() {
+        _providerType = providerType;
+        _currentPage = response.pagination.page;
+        _hasMore = response.pagination.hasMore;
+        _allTrips = response.trips
+            .where(
+              (trip) => ProviderServiceScope.tripVisibleToProvider(
+                providerType: providerType,
+                tripNeedTypes: trip.needTypes,
+                bookingMode: trip.bookingMode,
+              ),
+            )
+            .map((trip) => _mapTrip(trip))
+            .toList();
+      });
+    } on ProviderTripsException catch (error) {
+      if (!mounted) return;
+      _showMessage(error.message);
+    } catch (_) {
+      if (!mounted) return;
+      _showMessage('Failed to load trips. Please try again.');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _loadMoreTrips() async {
+    if (_isLoadingMore || !_hasMore) return;
+    setState(() => _isLoadingMore = true);
+
+    try {
+      final nextPage = _currentPage + 1;
+      final response = await _tripsRepository.fetchTrips(
+        page: nextPage,
+        limit: _pageLimit,
+      );
+      if (!mounted) return;
+
+      setState(() {
+        _currentPage = response.pagination.page;
+        _hasMore = response.pagination.hasMore;
+        _allTrips = [
+          ..._allTrips,
+          ...response.trips
+              .where(
+                (trip) => ProviderServiceScope.tripVisibleToProvider(
+                  providerType: _providerType,
+                  tripNeedTypes: trip.needTypes,
+                  bookingMode: trip.bookingMode,
+                ),
+              )
+              .map(_mapTrip),
+        ];
+      });
+    } on ProviderTripsException catch (error) {
+      if (!mounted) return;
+      _showMessage(error.message);
+    } catch (_) {
+      if (!mounted) return;
+      _showMessage('Failed to load more trips. Please try again.');
+    } finally {
+      if (mounted) setState(() => _isLoadingMore = false);
+    }
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  void _openTripDetails(String tripId) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (context) => ProviderTripDetailsScreen(tripId: tripId),
+      ),
+    );
+  }
+
+  _AvailableTrip _mapTrip(ProviderTripModel trip) {
+    final badgeInfo = _resolveBadge(trip);
+
+    return _AvailableTrip(
+      id: trip.id,
+      title: trip.title.isNotEmpty ? trip.title : 'Untitled Trip',
+      price: _formatPrice(trip),
+      organizer: trip.organizer != null
+          ? '${trip.organizer!.name} (Organizer)'
+          : 'Unknown Organizer',
+      dates: _formatDateRange(trip.startDate, trip.endDate),
+      location: trip.location.isNotEmpty ? trip.location : '—',
+      groupSize: '${trip.participants} pax',
+      serviceType: _formatServiceType(trip),
+      badge: badgeInfo.label,
+      badgeStyle: badgeInfo.style,
+      imageUrl: trip.image ?? _defaultTripImage,
+      needTypes: trip.needTypes,
+      participants: trip.participants,
+      startDate: trip.startDate,
+    );
+  }
+
+  String _formatPrice(ProviderTripModel trip) {
+    final amount = trip.budgetEstimate ?? trip.costPerParticipant;
+    if (amount == null) return '—';
+
+    final currency = trip.budgetCurrency ?? 'EUR';
+    final symbol = _currencySymbol(currency);
+    final formatted = amount == amount.roundToDouble()
+        ? amount.toInt().toString()
+        : amount.toStringAsFixed(2);
+
+    if (symbol == currency) {
+      return '$currency $formatted Est.';
+    }
+    return '$symbol$formatted Est.';
+  }
+
+  String _currencySymbol(String currency) {
+    switch (currency.toUpperCase()) {
+      case 'EUR':
+        return '€';
+      case 'USD':
+        return r'$';
+      case 'GBP':
+        return '£';
+      default:
+        return currency;
+    }
+  }
+
+  String _formatServiceType(ProviderTripModel trip) {
+    return ProviderServiceScope.displayServiceType(
+      needTypes: trip.needTypes,
+      bookingMode: trip.bookingMode,
+      providerType: _providerType,
+    );
+  }
+
+  String _formatDateRange(String? startDate, String? endDate) {
+    if (startDate == null || startDate.isEmpty) return '';
+    try {
+      final start = DateTime.parse(startDate);
+      const months = [
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      ];
+      final startStr =
+          '${months[start.month - 1]} ${start.day.toString().padLeft(2, '0')}';
+      if (endDate != null && endDate.isNotEmpty) {
+        final end = DateTime.parse(endDate);
+        final endStr =
+            '${months[end.month - 1]} ${end.day.toString().padLeft(2, '0')}, ${end.year}';
+        return '$startStr - $endStr';
+      }
+      return '$startStr, ${start.year}';
+    } catch (_) {
+      return startDate;
+    }
+  }
+
+  ({String label, _TripBadgeStyle style}) _resolveBadge(ProviderTripModel trip) {
+    if (trip.createdAt != null && trip.createdAt!.isNotEmpty) {
+      try {
+        final created = DateTime.parse(trip.createdAt!);
+        if (DateTime.now().difference(created).inDays < 7) {
+          return (label: 'New', style: _TripBadgeStyle.newTrip);
+        }
+      } catch (_) {}
+    }
+
+    if (trip.startDate != null && trip.startDate!.isNotEmpty) {
+      try {
+        final start = DateTime.parse(trip.startDate!);
+        final daysUntil = start.difference(DateTime.now()).inDays;
+        if (daysUntil >= 0 && daysUntil <= 30) {
+          return (label: 'Urgent', style: _TripBadgeStyle.urgent);
+        }
+      } catch (_) {}
+    }
+
+    if (ProviderServiceScope.isFullPackageBooking(
+      trip.bookingMode,
+      trip.needTypes,
+    )) {
+      return (label: 'Full Package', style: _TripBadgeStyle.flexible);
+    }
+
+    if (ProviderServiceScope.isMultipleProvidersBooking(
+      trip.bookingMode,
+      trip.needTypes,
+    )) {
+      return (label: 'Your Service', style: _TripBadgeStyle.flexible);
+    }
+
+    return (label: 'Available', style: _TripBadgeStyle.newTrip);
+  }
 
   void _onNavSelected(int index) {
     if (index == _navIndex) return;
@@ -94,37 +584,72 @@ class _ProviderTripsScreenState extends State<ProviderTripsScreen> {
         bottom: false,
         child: Column(
           children: [
-            const _ProviderTripsTopBar(),
+            _ProviderTripsTopBar(avatarUrl: _avatarUrl ?? _defaultAvatarUrl),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Available Trips', style: _PTDesign.heading),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Browse outing requests and submit your offer.',
-                      style: _PTDesign.subtitle,
-                    ),
-                    const SizedBox(height: 20),
-                    const _SearchBar(),
-                    const SizedBox(height: 14),
-                    _FilterChipsRow(
-                      activeIndex: _activeChip,
-                      onTap: (i) => setState(() => _activeChip = i),
-                    ),
-                    const SizedBox(height: 20),
-                    ..._trips.map(
-                      (trip) => Padding(
-                        padding: const EdgeInsets.only(bottom: 16),
-                        child: _TripCard(trip: trip),
+              child: _isLoading
+                  ? const Center(child: CircularProgressIndicator())
+                  : RefreshIndicator(
+                      onRefresh: () => _loadTrips(refresh: true),
+                      child: SingleChildScrollView(
+                        controller: _scrollController,
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Available Trips', style: _PTDesign.heading),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Browse outing requests and submit your offer.',
+                              style: _PTDesign.subtitle,
+                            ),
+                            const SizedBox(height: 20),
+                            _SearchBar(controller: _searchController),
+                            const SizedBox(height: 14),
+                            _FilterChipsRow(
+                              dateLabel: _dateChipLabel,
+                              needTypeLabel: _needTypeChipLabel,
+                              groupSizeLabel: _groupSizeChipLabel,
+                              dateActive: _dateFilter != null,
+                              needTypeActive: _needTypeFilter != null,
+                              groupSizeActive: _groupSizeFilter != null,
+                              filtersActive: _hasActiveFilters,
+                              onDateTap: _showDateFilterSheet,
+                              onNeedTypeTap: _showNeedTypeFilterSheet,
+                              onGroupSizeTap: _showGroupSizeFilterSheet,
+                              onFilterTap: _showAllFiltersSheet,
+                            ),
+                            const SizedBox(height: 20),
+                            if (_visibleTrips.isEmpty)
+                              Text(
+                                _allTrips.isEmpty
+                                    ? 'No available trips found.'
+                                    : 'No trips match your filters.',
+                                style: _PTDesign.subtitle,
+                              )
+                            else
+                              ..._visibleTrips.map(
+                                (trip) => Padding(
+                                  padding: const EdgeInsets.only(bottom: 16),
+                                  child: _TripCard(
+                                    trip: trip,
+                                    onViewDetails: () =>
+                                        _openTripDetails(trip.id),
+                                  ),
+                                ),
+                              ),
+                            if (_isLoadingMore)
+                              const Padding(
+                                padding: EdgeInsets.symmetric(vertical: 16),
+                                child: Center(
+                                  child: CircularProgressIndicator(),
+                                ),
+                              ),
+                            const SizedBox(height: 8),
+                          ],
+                        ),
                       ),
                     ),
-                    const SizedBox(height: 8),
-                  ],
-                ),
-              ),
             ),
             _PTBottomNav(
               selectedIndex: _navIndex,
@@ -252,6 +777,7 @@ enum _TripBadgeStyle { urgent, flexible, newTrip }
 
 class _AvailableTrip {
   const _AvailableTrip({
+    required this.id,
     required this.title,
     required this.price,
     required this.organizer,
@@ -262,8 +788,12 @@ class _AvailableTrip {
     required this.badge,
     required this.badgeStyle,
     required this.imageUrl,
+    required this.needTypes,
+    required this.participants,
+    this.startDate,
   });
 
+  final String id;
   final String title;
   final String price;
   final String organizer;
@@ -274,31 +804,46 @@ class _AvailableTrip {
   final String badge;
   final _TripBadgeStyle badgeStyle;
   final String imageUrl;
+  final List<String> needTypes;
+  final int participants;
+  final String? startDate;
 }
 
 class _ProviderTripsTopBar extends StatelessWidget {
-  const _ProviderTripsTopBar();
+  const _ProviderTripsTopBar({this.avatarUrl});
+
+  final String? avatarUrl;
 
   @override
   Widget build(BuildContext context) {
+    final image = avatarUrl != null && avatarUrl!.trim().isNotEmpty
+        ? NetworkImage(avatarUrl!.trim())
+        : null;
+
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
           child: Row(
             children: [
-              const CircleAvatar(
+              CircleAvatar(
+                key: ValueKey(avatarUrl ?? ''),
                 radius: 16,
-                backgroundColor: Color(0xFFE4E7EC),
-                backgroundImage: NetworkImage(
-                  'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=200&q=80',
-                ),
+                backgroundColor: const Color(0xFFE4E7EC),
+                backgroundImage: image,
+                child: image == null
+                    ? const Icon(
+                        Icons.person_outline,
+                        size: 16,
+                        color: _PTDesign.textGrey,
+                      )
+                    : null,
               ),
               const SizedBox(width: 10),
               Text('Flunexia', style: _PTDesign.brandName),
               const Spacer(),
               IconButton(
-                onPressed: () {},
+                onPressed: () => openNotifications(context),
                 icon: const Icon(Icons.notifications_outlined),
                 color: _PTDesign.textDark,
                 iconSize: 24,
@@ -315,29 +860,38 @@ class _ProviderTripsTopBar extends StatelessWidget {
 }
 
 class _SearchBar extends StatelessWidget {
-  const _SearchBar();
+  const _SearchBar({required this.controller});
+
+  final TextEditingController controller;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      height: 48,
-      decoration: BoxDecoration(
-        color: _PTDesign.card,
-        borderRadius: BorderRadius.circular(_PTDesign.searchRadius),
-        border: Border.all(color: _PTDesign.border),
-      ),
-      child: Row(
-        children: [
-          const SizedBox(width: 14),
-          Icon(Icons.search, size: 20, color: _PTDesign.textGrey),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              'Search destinations or types...',
-              style: _PTDesign.searchHint,
-            ),
-          ),
-        ],
+    return TextField(
+      controller: controller,
+      style: _PTDesign.searchHint.copyWith(color: _PTDesign.textDark),
+      cursorColor: _PTDesign.primary,
+      decoration: InputDecoration(
+        hintText: 'Search destinations or types...',
+        hintStyle: _PTDesign.searchHint,
+        isDense: true,
+        filled: true,
+        fillColor: _PTDesign.card,
+        prefixIcon: Icon(Icons.search, size: 20, color: _PTDesign.textGrey),
+        suffixIcon: controller.text.isNotEmpty
+            ? IconButton(
+                onPressed: controller.clear,
+                icon: Icon(Icons.close, size: 18, color: _PTDesign.textGrey),
+              )
+            : null,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(_PTDesign.searchRadius),
+          borderSide: const BorderSide(color: _PTDesign.border),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(_PTDesign.searchRadius),
+          borderSide: const BorderSide(color: _PTDesign.primary, width: 1.5),
+        ),
       ),
     );
   }
@@ -345,44 +899,77 @@ class _SearchBar extends StatelessWidget {
 
 class _FilterChipsRow extends StatelessWidget {
   const _FilterChipsRow({
-    required this.activeIndex,
-    required this.onTap,
+    required this.dateLabel,
+    required this.needTypeLabel,
+    required this.groupSizeLabel,
+    required this.dateActive,
+    required this.needTypeActive,
+    required this.groupSizeActive,
+    required this.filtersActive,
+    required this.onDateTap,
+    required this.onNeedTypeTap,
+    required this.onGroupSizeTap,
+    required this.onFilterTap,
   });
 
-  final int activeIndex;
-  final ValueChanged<int> onTap;
-
-  static const _chips = [
-    _ChipData(label: 'Any Date', icon: Icons.calendar_today_outlined),
-    _ChipData(label: 'Need Type', icon: Icons.category_outlined),
-    _ChipData(label: 'Group Size', icon: Icons.groups_outlined),
-  ];
+  final String dateLabel;
+  final String needTypeLabel;
+  final String groupSizeLabel;
+  final bool dateActive;
+  final bool needTypeActive;
+  final bool groupSizeActive;
+  final bool filtersActive;
+  final VoidCallback onDateTap;
+  final VoidCallback onNeedTypeTap;
+  final VoidCallback onGroupSizeTap;
+  final VoidCallback onFilterTap;
 
   @override
   Widget build(BuildContext context) {
+    final chips = [
+      _ChipData(
+        label: dateLabel,
+        icon: Icons.calendar_today_outlined,
+        active: dateActive,
+        onTap: onDateTap,
+      ),
+      _ChipData(
+        label: needTypeLabel,
+        icon: Icons.category_outlined,
+        active: needTypeActive,
+        onTap: onNeedTypeTap,
+      ),
+      _ChipData(
+        label: groupSizeLabel,
+        icon: Icons.groups_outlined,
+        active: groupSizeActive,
+        onTap: onGroupSizeTap,
+      ),
+    ];
+
     return Row(
       children: [
         Expanded(
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
-              children: List.generate(_chips.length, (i) {
-                final chip = _chips[i];
-                final active = i == activeIndex;
+              children: List.generate(chips.length, (i) {
+                final chip = chips[i];
                 return Padding(
-                  padding: EdgeInsets.only(right: i == _chips.length - 1 ? 0 : 8),
+                  padding: EdgeInsets.only(right: i == chips.length - 1 ? 0 : 8),
                   child: GestureDetector(
-                    onTap: () => onTap(i),
+                    onTap: chip.onTap,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
                         vertical: 10,
                       ),
                       decoration: BoxDecoration(
-                        color: active ? _PTDesign.primary : _PTDesign.card,
+                        color: chip.active ? _PTDesign.primary : _PTDesign.card,
                         borderRadius: BorderRadius.circular(24),
                         border: Border.all(
-                          color: active ? _PTDesign.primary : _PTDesign.border,
+                          color:
+                              chip.active ? _PTDesign.primary : _PTDesign.border,
                         ),
                       ),
                       child: Row(
@@ -391,14 +978,15 @@ class _FilterChipsRow extends StatelessWidget {
                           Icon(
                             chip.icon,
                             size: 16,
-                            color: active ? Colors.white : _PTDesign.textGrey,
+                            color:
+                                chip.active ? Colors.white : _PTDesign.textGrey,
                           ),
                           const SizedBox(width: 6),
                           Text(
                             chip.label,
                             style: _PTDesign.chipLabel(
-                              active ? Colors.white : _PTDesign.textDark,
-                              active: active,
+                              chip.active ? Colors.white : _PTDesign.textDark,
+                              active: chip.active,
                             ),
                           ),
                         ],
@@ -411,15 +999,24 @@ class _FilterChipsRow extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        Container(
-          width: 40,
-          height: 40,
-          decoration: BoxDecoration(
-            color: _PTDesign.card,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: _PTDesign.border),
+        GestureDetector(
+          onTap: onFilterTap,
+          child: Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: filtersActive ? _PTDesign.primary : _PTDesign.card,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: filtersActive ? _PTDesign.primary : _PTDesign.border,
+              ),
+            ),
+            child: Icon(
+              Icons.tune,
+              size: 20,
+              color: filtersActive ? Colors.white : _PTDesign.textGrey,
+            ),
           ),
-          child: Icon(Icons.tune, size: 20, color: _PTDesign.textGrey),
         ),
       ],
     );
@@ -427,16 +1024,27 @@ class _FilterChipsRow extends StatelessWidget {
 }
 
 class _ChipData {
-  const _ChipData({required this.label, required this.icon});
+  const _ChipData({
+    required this.label,
+    required this.icon,
+    required this.active,
+    required this.onTap,
+  });
 
   final String label;
   final IconData icon;
+  final bool active;
+  final VoidCallback onTap;
 }
 
 class _TripCard extends StatelessWidget {
-  const _TripCard({required this.trip});
+  const _TripCard({
+    required this.trip,
+    required this.onViewDetails,
+  });
 
   final _AvailableTrip trip;
+  final VoidCallback onViewDetails;
 
   @override
   Widget build(BuildContext context) {
@@ -530,7 +1138,7 @@ class _TripCard extends StatelessWidget {
                   width: double.infinity,
                   height: 48,
                   child: ElevatedButton(
-                    onPressed: () {},
+                    onPressed: onViewDetails,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: _PTDesign.primary,
                       foregroundColor: Colors.white,

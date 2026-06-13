@@ -1,13 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:flunexia_app/core/navigation/app_actions.dart';
+import 'package:flunexia_app/core/utils/need_types.dart';
+import 'package:flunexia_app/features/create_trip/data/models/offer_model.dart';
 import 'package:flunexia_app/features/create_trip/data/offer_repository.dart';
 import 'package:flunexia_app/features/create_trip/data/trip_repository.dart';
 import 'package:flunexia_app/features/requests/data/models/request_model.dart';
 import 'package:flunexia_app/features/requests/data/request_repository.dart';
+import 'package:flunexia_app/features/requests/screens/request_detail_screen.dart';
 import 'package:flunexia_app/features/organizer Dashboard/screens/organizer_dashboard.dart';
 import 'package:flunexia_app/features/create_trip/screens/create_trip.dart';
 import 'package:flunexia_app/features/create_trip/screens/my_trips.dart';
 import 'package:flunexia_app/features/profile/screens/profile_screen.dart';
+import 'package:flunexia_app/widgets/offer_summary_dialog.dart';
 
 class RequestsScreen extends StatefulWidget {
   const RequestsScreen({super.key});
@@ -23,6 +28,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
   final _offerRepository = OfferRepository();
   int _navIndex = 3;
   int _activeFilter = 0;
+  String? _needTypeFilter;
   bool _isLoading = true;
   List<_RequestItem> _requests = const [];
   final Set<String> _updatingOfferIds = {};
@@ -57,6 +63,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
     try {
       final apiRequests = await _requestRepository.fetchRequests(
         status: _statusForFilter(_activeFilter),
+        needType: _needTypeFilter,
       );
       final items = <_RequestItem>[];
       for (final request in apiRequests) {
@@ -81,6 +88,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
   Future<_RequestItem> _mapRequest(BookingRequestModel request) async {
     var providerName = request.provider?.name ?? '—';
     String? offerId;
+    OfferModel? pendingOffer;
 
     if (request.status.toLowerCase() == 'pending') {
       final offers = await _offerRepository.fetchOffersForRequest(request.id);
@@ -90,6 +98,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
           : (offers.isNotEmpty ? offers.first : null);
       if (selected != null) {
         offerId = selected.id;
+        pendingOffer = selected;
         providerName = selected.provider.name;
       }
     } else if (request.provider != null && request.provider!.name.isNotEmpty) {
@@ -106,6 +115,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
     return _RequestItem(
       requestId: request.id,
       offerId: offerId,
+      pendingOffer: pendingOffer,
       title: request.trip?.title ?? 'Trip request',
       status: _mapStatus(request.status),
       provider: providerName,
@@ -170,6 +180,19 @@ class _RequestsScreenState extends State<RequestsScreen> {
   }
 
   Future<void> _acceptOffer(_RequestItem item) async {
+    final offer = item.pendingOffer;
+    if (offer == null) {
+      _showMessage('No offer available for this request.');
+      return;
+    }
+
+    final confirmed = await showOfferSummaryDialog(
+      context,
+      offer: offer,
+      tripTitle: item.title,
+      needType: item.type,
+    );
+    if (confirmed != true || !mounted) return;
     await _updateOfferStatus(item, 'accepted');
   }
 
@@ -179,13 +202,73 @@ class _RequestsScreenState extends State<RequestsScreen> {
       builder: (context) => _RejectOfferDialog(providerName: item.provider),
     );
     if (feedback == null || !mounted) return;
-    await _updateOfferStatus(item, 'rejected', feedback: feedback);
+    await _updateOfferStatus(item, 'rejected', rejectionReason: feedback);
+  }
+
+  Future<void> _openRequestDetail(String requestId) async {
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => RequestDetailScreen(requestId: requestId),
+      ),
+    );
+    if (changed == true) await _loadRequests();
+  }
+
+  Future<void> _showFilterSheet() async {
+    final selected = await showModalBottomSheet<String?>(
+      context: context,
+      builder: (context) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const ListTile(title: Text('Filter by service type')),
+              ListTile(
+                title: const Text('All types'),
+                trailing: _needTypeFilter == null
+                    ? const Icon(Icons.check, color: Color(0xFF0052CC))
+                    : null,
+                onTap: () => Navigator.pop(context, null),
+              ),
+              ...NeedTypes.uiOptions.map(
+                (type) => ListTile(
+                  title: Text(type),
+                  trailing: _needTypeFilter == type
+                      ? const Icon(Icons.check, color: Color(0xFF0052CC))
+                      : null,
+                  onTap: () => Navigator.pop(context, type),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (!mounted) return;
+    setState(() => _needTypeFilter = selected);
+    await _loadRequests();
+  }
+
+  Future<void> _markCompleted(_RequestItem item) async {
+    try {
+      await _requestRepository.updateRequestStatus(
+        requestId: item.requestId,
+        status: 'completed',
+      );
+      if (!mounted) return;
+      _showMessage('Request marked as completed.');
+      await _loadRequests();
+    } on TripException catch (error) {
+      _showMessage(error.message);
+    } catch (_) {
+      _showMessage('Failed to update request.');
+    }
   }
 
   Future<void> _updateOfferStatus(
     _RequestItem item,
     String status, {
-    String? feedback,
+    String? rejectionReason,
   }) async {
     final offerId = item.offerId;
     if (offerId == null || offerId.isEmpty) {
@@ -200,7 +283,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
       await _offerRepository.updateOfferStatus(
         offerId: offerId,
         status: status,
-        feedback: feedback,
+        rejectionReason: rejectionReason,
       );
       if (!mounted) return;
       _showMessage(
@@ -261,7 +344,7 @@ class _RequestsScreenState extends State<RequestsScreen> {
         bottom: false,
         child: Column(
           children: [
-            const _RequestsTopBar(),
+            _RequestsTopBar(onFilterTap: _showFilterSheet),
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
@@ -312,6 +395,8 @@ class _RequestsScreenState extends State<RequestsScreen> {
                                 _updatingOfferIds.contains(item.offerId),
                             onAccept: () => _acceptOffer(item),
                             onReject: () => _rejectOffer(item),
+                            onViewDetail: () => _openRequestDetail(item.requestId),
+                            onMarkCompleted: () => _markCompleted(item),
                           ),
                         ),
                       ),
@@ -492,11 +577,13 @@ class _RequestItem {
     required this.providerIcon,
     required this.typeIcon,
     this.offerId,
+    this.pendingOffer,
     this.errorMessage,
   });
 
   final String requestId;
   final String? offerId;
+  final OfferModel? pendingOffer;
   final String title;
   final _RequestStatus status;
   final String provider;
@@ -508,7 +595,9 @@ class _RequestItem {
 }
 
 class _RequestsTopBar extends StatelessWidget {
-  const _RequestsTopBar();
+  const _RequestsTopBar({required this.onFilterTap});
+
+  final VoidCallback onFilterTap;
 
   @override
   Widget build(BuildContext context) {
@@ -533,7 +622,7 @@ class _RequestsTopBar extends StatelessWidget {
               Text('Flunexia', style: _ReqDesign.brandTitle),
               const Spacer(),
               IconButton(
-                onPressed: () {},
+                onPressed: onFilterTap,
                 icon: const Icon(Icons.tune, size: 22),
                 color: _ReqDesign.textDark,
                 padding: EdgeInsets.zero,
@@ -543,7 +632,7 @@ class _RequestsTopBar extends StatelessWidget {
                 clipBehavior: Clip.none,
                 children: [
                   IconButton(
-                    onPressed: () {},
+                    onPressed: () => openNotifications(context),
                     icon: const Icon(Icons.notifications_outlined, size: 24),
                     color: _ReqDesign.primary,
                     padding: EdgeInsets.zero,
@@ -629,12 +718,16 @@ class _RequestCard extends StatelessWidget {
     required this.item,
     required this.onAccept,
     required this.onReject,
+    required this.onViewDetail,
+    required this.onMarkCompleted,
     required this.isUpdating,
   });
 
   final _RequestItem item;
   final VoidCallback onAccept;
   final VoidCallback onReject;
+  final VoidCallback onViewDetail;
+  final VoidCallback onMarkCompleted;
   final bool isUpdating;
 
   bool get _isMuted => item.status == _RequestStatus.completed;
@@ -764,7 +857,7 @@ class _RequestCard extends StatelessWidget {
                     width: 42,
                     height: 42,
                     child: OutlinedButton(
-                      onPressed: () {},
+                      onPressed: isUpdating ? null : onViewDetail,
                       style: OutlinedButton.styleFrom(
                         padding: EdgeInsets.zero,
                         side: const BorderSide(color: _ReqDesign.border),
@@ -786,7 +879,7 @@ class _RequestCard extends StatelessWidget {
                 width: double.infinity,
                 height: 44,
                 child: ElevatedButton.icon(
-                  onPressed: () {},
+                  onPressed: onMarkCompleted,
                   icon: const Icon(Icons.check, size: 18, color: Colors.white),
                   label: Text('Mark Completed',
                       style: _ReqDesign.markCompletedLabel),

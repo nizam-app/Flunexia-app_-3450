@@ -36,6 +36,40 @@ class AuthRepository {
       },
     );
 
+    return _parseAuthResponse(response);
+  }
+
+  Future<LoginResponseModel> register({
+    required String email,
+    required String password,
+    required String name,
+    required String accountType,
+    String? organizationType,
+    String? providerType,
+  }) async {
+    final body = <String, dynamic>{
+      'email': email.trim(),
+      'password': password,
+      'name': name.trim(),
+      'accountType': accountType,
+    };
+    if (organizationType != null && organizationType.trim().isNotEmpty) {
+      body['organizationType'] = organizationType.trim();
+    }
+    if (providerType != null && providerType.trim().isNotEmpty) {
+      body['providerType'] = providerType.trim();
+    }
+
+    final response = await _apiService.post(ApiConstants.register, body: body);
+    return _parseAuthResponse(response, successCodes: const [200, 201]);
+  }
+
+  Future<String> forgotPassword({required String email}) async {
+    final response = await _apiService.post(
+      ApiConstants.forgotPassword,
+      body: {'email': email.trim()},
+    );
+
     Map<String, dynamic> data;
     try {
       data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -44,9 +78,32 @@ class AuthRepository {
     }
 
     if (response.statusCode == 200 && data['success'] == true) {
+      return data['message'] as String? ??
+          'If an account exists, a reset link has been sent to your email.';
+    }
+
+    throw AuthException(
+      data['message'] as String? ??
+          data['error'] as String? ??
+          'Could not send reset email. Please try again.',
+    );
+  }
+
+  Future<LoginResponseModel> _parseAuthResponse(
+    dynamic response, {
+    List<int> successCodes = const [200],
+  }) async {
+    Map<String, dynamic> data;
+    try {
+      data = jsonDecode(response.body) as Map<String, dynamic>;
+    } catch (_) {
+      throw AuthException('Invalid server response. Please try again.');
+    }
+
+    if (successCodes.contains(response.statusCode) && data['success'] == true) {
       final loginResponse = LoginResponseModel.fromJson(data);
       if (loginResponse.token.isEmpty) {
-        throw AuthException('Login failed. No authentication token received.');
+        throw AuthException('Authentication failed. No token received.');
       }
       await _storageService.saveToken(loginResponse.token);
       await _storageService.saveUser(loginResponse.user);
@@ -55,7 +112,7 @@ class AuthRepository {
 
     final message = data['message'] as String? ??
         data['error'] as String? ??
-        'Login failed. Please check your email and password.';
+        'Authentication failed. Please try again.';
     throw AuthException(message);
   }
 

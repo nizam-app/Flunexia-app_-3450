@@ -41,6 +41,21 @@ class ApiService {
     );
   }
 
+  Future<http.Response> delete(
+    String endpoint, {
+    String? token,
+  }) {
+    final headers = <String, String>{
+      'Accept': 'application/json',
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+
+    return _client.delete(
+      Uri.parse('${ApiConstants.baseUrl}$endpoint'),
+      headers: headers,
+    );
+  }
+
   Future<http.Response> patch(
     String endpoint, {
     Map<String, dynamic>? body,

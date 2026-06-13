@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:flunexia_app/core/navigation/app_actions.dart';
 import 'package:flunexia_app/features/organizer Dashboard/screens/organizer_dashboard.dart';
 import 'package:flunexia_app/features/create_trip/screens/create_trip.dart';
+import 'package:flunexia_app/features/create_trip/data/trip_repository.dart';
+import 'package:flunexia_app/features/create_trip/data/models/create_trip_response_model.dart';
 import 'package:flunexia_app/features/create_trip/trips_details/trips_details.dart';
 import 'package:flunexia_app/features/requests/screens/requests_screen.dart';
 import 'package:flunexia_app/features/profile/screens/profile_screen.dart';
@@ -16,9 +19,192 @@ class MyTripsScreen extends StatefulWidget {
 }
 
 class _MyTripsScreenState extends State<MyTripsScreen> {
+  final _tripRepository = TripRepository();
   final _searchController = TextEditingController();
   int _navIndex = 2;
   int _activeFilter = 0;
+  bool _isLoading = true;
+  List<_TripItem> _trips = const [];
+
+  static const _defaultImage =
+      'https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=800&q=80';
+
+  static const _filters = ['All', 'Active', 'Completed'];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadTrips();
+    _searchController.addListener(() => setState(() {}));
+  }
+
+  Future<void> _loadTrips() async {
+    setState(() => _isLoading = true);
+
+    try {
+      final status = switch (_activeFilter) {
+        1 => 'published',
+        2 => 'completed',
+        _ => null,
+      };
+      final response = await _tripRepository.fetchTrips(status: status);
+      if (!mounted) return;
+      setState(() {
+        _trips = response.trips.map(_mapTrip).toList();
+        _isLoading = false;
+      });
+    } on TripException catch (error) {
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      _showMessage(error.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _isLoading = false);
+      _showMessage('Failed to load trips. Please try again.');
+    }
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  _TripItem _mapTrip(CreatedTripModel trip) {
+    final needType =
+        trip.needTypes.isNotEmpty ? trip.needTypes.first : 'Trip';
+    final participants = trip.participants ?? 0;
+    final budget = trip.budgetEstimate;
+    final currency = trip.budgetCurrency ?? 'EUR';
+    final price = budget != null
+        ? '$currency ${budget is double && budget == budget.roundToDouble() ? budget.toInt() : budget}'
+        : '—';
+
+    return _TripItem(
+      id: trip.id,
+      title: trip.title.isNotEmpty ? trip.title : 'Untitled Trip',
+      category: needType,
+      price: price,
+      date: _formatDate(trip.startDate),
+      location: trip.location.isNotEmpty ? trip.location : '—',
+      joined: participants > 0 ? '$participants participants' : '—',
+      extraIcon: Icons.category_outlined,
+      extra: needType,
+      status: _mapStatus(trip.status),
+      action: trip.status.toLowerCase() == 'completed'
+          ? _TripAction.viewRecap
+          : _TripAction.viewDetails,
+      imageUrl: (trip.image != null && trip.image!.isNotEmpty)
+          ? trip.image!
+          : _defaultImage,
+    );
+  }
+
+  String _formatDate(String? isoDate) {
+    if (isoDate == null || isoDate.isEmpty) return '—';
+    try {
+      final date = DateTime.parse(isoDate);
+      const months = [
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      ];
+      return '${months[date.month - 1]} ${date.day}, ${date.year}';
+    } catch (_) {
+      return isoDate;
+    }
+  }
+
+  _TripStatus _mapStatus(String status) {
+    switch (status.toLowerCase()) {
+      case 'completed':
+        return _TripStatus.completed;
+      case 'pending':
+      case 'draft':
+        return _TripStatus.pending;
+      default:
+        return _TripStatus.confirmed;
+    }
+  }
+
+  List<_TripItem> get _visibleTrips {
+    final query = _searchController.text.trim().toLowerCase();
+    if (query.isEmpty) return _trips;
+    return _trips.where((trip) {
+      return trip.title.toLowerCase().contains(query) ||
+          trip.location.toLowerCase().contains(query) ||
+          trip.category.toLowerCase().contains(query);
+    }).toList();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: _MTDesign.background,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            const _MyTripsTopBar(),
+            Expanded(
+              child: RefreshIndicator(
+                onRefresh: _loadTrips,
+                child: _isLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _visibleTrips.isEmpty
+                        ? ListView(
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            children: const [
+                              SizedBox(height: 120),
+                              Center(child: Text('No trips found')),
+                            ],
+                          )
+                        : SingleChildScrollView(
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text('My Trips', style: _MTDesign.heading),
+                                const SizedBox(height: 16),
+                                _SearchField(controller: _searchController),
+                                const SizedBox(height: 16),
+                                _FilterChipsRow(
+                                  filters: _filters,
+                                  activeIndex: _activeFilter,
+                                  onTap: (i) {
+                                    if (i == _activeFilter) return;
+                                    setState(() => _activeFilter = i);
+                                    _loadTrips();
+                                  },
+                                ),
+                                const SizedBox(height: 18),
+                                ..._visibleTrips.map(
+                                  (trip) => Padding(
+                                    padding: const EdgeInsets.only(bottom: 16),
+                                    child: _TripCard(trip: trip),
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                              ],
+                            ),
+                          ),
+              ),
+            ),
+            _MTBottomNav(
+              selectedIndex: _navIndex,
+              onSelected: _onNavSelected,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   void _onNavSelected(int index) {
     if (index == _navIndex) return;
@@ -47,108 +233,6 @@ class _MyTripsScreenState extends State<MyTripsScreen> {
         pageBuilder: (context, animation, secondaryAnimation) => screen,
         transitionDuration: Duration.zero,
         reverseTransitionDuration: Duration.zero,
-      ),
-    );
-  }
-
-  static const _filters = ['Date', 'Need Type', 'Status'];
-
-  static const _trips = [
-    _TripItem(
-      id: '6a22a36b4bd066564366e75b',
-      title: 'Sunset Ridge Trail',
-      category: 'Hiking',
-      price: '\$15 entry',
-      date: 'Oct 24, 2023',
-      location: 'Blue Mountains',
-      joined: '8/12 Joined',
-      extraIcon: Icons.handyman_outlined,
-      extra: 'Bring Water',
-      status: _TripStatus.confirmed,
-      action: _TripAction.viewDetails,
-      imageUrl:
-          'https://images.unsplash.com/photo-1551632811-561732d1e306?w=400&q=80',
-    ),
-    _TripItem(
-      id: '6a24addece3e45256bc19814',
-      title: 'Weekly Supper Club',
-      category: 'Social',
-      price: 'No Fee',
-      date: 'Oct 28, 2023',
-      location: 'Downtown Hub',
-      joined: '4/6 Joined',
-      extraIcon: Icons.restaurant_outlined,
-      extra: 'Appetizers',
-      status: _TripStatus.pending,
-      action: _TripAction.viewDetails,
-      imageUrl:
-          'https://images.unsplash.com/photo-1414235077428-338989a2e8c0?w=400&q=80',
-    ),
-    _TripItem(
-      id: '6a24addece3e45256bc19815',
-      title: 'UI Design Sync',
-      category: 'Workshop',
-      price: 'Free',
-      date: 'Oct 15, 2023',
-      location: 'Studio 4B',
-      joined: '10 Joined',
-      extraIcon: Icons.laptop_mac_outlined,
-      extra: 'Bring Laptop',
-      status: _TripStatus.completed,
-      action: _TripAction.viewRecap,
-      imageUrl:
-          'https://images.unsplash.com/photo-1522071820081-009f0129c71c?w=400&q=80',
-    ),
-  ];
-
-  @override
-  void dispose() {
-    _searchController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: _MTDesign.background,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            const _MyTripsTopBar(),
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('My Trips', style: _MTDesign.heading),
-                    const SizedBox(height: 16),
-                    _SearchField(controller: _searchController),
-                    const SizedBox(height: 16),
-                    _FilterChipsRow(
-                      filters: _filters,
-                      activeIndex: _activeFilter,
-                      onTap: (i) => setState(() => _activeFilter = i),
-                    ),
-                    const SizedBox(height: 18),
-                    ..._trips.map(
-                      (trip) => Padding(
-                        padding: const EdgeInsets.only(bottom: 16),
-                        child: _TripCard(trip: trip),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                ),
-              ),
-            ),
-            _MTBottomNav(
-              selectedIndex: _navIndex,
-              onSelected: _onNavSelected,
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -284,7 +368,7 @@ class _MyTripsTopBar extends StatelessWidget {
               Text('Flunexia', style: _MTDesign.brandTitle),
               const Spacer(),
               IconButton(
-                onPressed: () {},
+                onPressed: () => openNotifications(context),
                 icon: const Icon(Icons.notifications_outlined),
                 color: _MTDesign.primary,
                 iconSize: 24,

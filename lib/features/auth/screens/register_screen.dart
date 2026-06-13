@@ -1,9 +1,9 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:flunexia_app/core/auth/session_manager.dart';
+import 'package:flunexia_app/features/auth/data/auth_repository.dart';
 import 'package:flunexia_app/features/auth/screens/login_screen.dart';
-import 'package:flunexia_app/features/organizer Dashboard/screens/organizer_dashboard.dart';
-import 'package:flunexia_app/features/provider_dashbord/screens/provider_dashbord_screen.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -15,12 +15,14 @@ class RegisterScreen extends StatefulWidget {
 }
 
 class _RegisterScreenState extends State<RegisterScreen> {
+  final _authRepository = AuthRepository();
   final _nameController = TextEditingController();
   final _organizationController = TextEditingController();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
 
   bool _obscurePassword = true;
+  bool _isLoading = false;
   int _accountType = 0; // 0 = Organizer, 1 = Provider
 
   @override
@@ -38,14 +40,55 @@ class _RegisterScreenState extends State<RegisterScreen> {
     );
   }
 
-  void _handleSignUp() {
-    final Widget destination = _accountType == 0
-        ? const OrganizerDashboard()
-        : const ProviderDashboardScreen();
+  Future<void> _handleSignUp() async {
+    if (_isLoading) return;
 
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => destination),
-    );
+    final email = _emailController.text.trim();
+    final password = _passwordController.text;
+    final name = _nameController.text.trim();
+    final organization = _organizationController.text.trim();
+
+    if (name.isEmpty || email.isEmpty || password.length < 6) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please fill all fields (password min 6 characters).'),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _isLoading = true);
+    try {
+      final accountType = _accountType == 0 ? 'organizer' : 'provider';
+      final response = await _authRepository.register(
+        email: email,
+        password: password,
+        name: name,
+        accountType: accountType,
+        organizationType: accountType == 'organizer' ? organization : null,
+        providerType: accountType == 'provider' ? organization : null,
+      );
+
+      if (!mounted) return;
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(
+          builder: (_) => SessionManager.homeForRole(response.user.role),
+        ),
+        (_) => false,
+      );
+    } on AuthException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message)),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Registration failed. Please try again.')),
+      );
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
   }
 
   @override
@@ -164,7 +207,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       width: double.infinity,
                       height: 52,
                       child: ElevatedButton(
-                        onPressed: _handleSignUp,
+                        onPressed: _isLoading ? null : _handleSignUp,
                         style: ElevatedButton.styleFrom(
                           backgroundColor: _RegDesign.primary,
                           foregroundColor: Colors.white,
@@ -172,7 +215,16 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           shadowColor: Colors.transparent,
                           shape: const StadiumBorder(),
                         ),
-                        child: Text('Sign Up', style: _RegDesign.buttonLabel),
+                        child: _isLoading
+                            ? const SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : Text('Sign Up', style: _RegDesign.buttonLabel),
                       ),
                     ),
                   ],

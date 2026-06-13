@@ -1,5 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:flunexia_app/core/navigation/app_actions.dart';
+import 'package:flunexia_app/core/services/storage_service.dart';
+import 'package:flunexia_app/core/utils/provider_service_scope.dart';
+import 'package:flunexia_app/features/profile/data/profile_repository.dart';
+import 'package:flunexia_app/features/create_trip/data/models/offer_model.dart';
+import 'package:flunexia_app/features/create_trip/data/offer_repository.dart';
+import 'package:flunexia_app/features/create_trip/data/trip_repository.dart';
+import 'package:flunexia_app/features/offers/screens/submit_proposal_screen.dart';
+import 'package:flunexia_app/features/offers/widgets/proposal_action_bar.dart';
+import 'package:flunexia_app/features/requests/screens/request_detail_screen.dart';
+import 'package:flunexia_app/features/provider_dashbord/data/models/provider_request_model.dart';
+import 'package:flunexia_app/features/provider_dashbord/data/provider_requests_repository.dart';
 import 'package:flunexia_app/features/provider_dashbord/screens/provider_dashbord_screen.dart';
 import 'package:flunexia_app/features/provider_dashbord/screens/provider_trips_screen.dart';
 import 'package:flunexia_app/features/provider_dashbord/screens/provider_profile_screen.dart';
@@ -14,7 +26,277 @@ class ProviderRequestsScreen extends StatefulWidget {
 }
 
 class _ProviderRequestsScreenState extends State<ProviderRequestsScreen> {
+  final _requestsRepository = ProviderRequestsRepository();
+  final _offerRepository = OfferRepository();
+  final _profileRepository = ProfileRepository();
+  final _storageService = StorageService();
+
   int _navIndex = 2;
+  int _selectedIndex = 0;
+  bool _isLoading = true;
+  bool _isProposalBusy = false;
+  List<ProviderRequestModel> _requests = const [];
+  Map<String, OfferModel> _myOffers = const {};
+
+  static const _defaultTripImage =
+      'https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=800&q=80';
+  static const _defaultAvatarImage =
+      'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=200&q=80';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadRequests();
+  }
+
+  Future<void> _loadRequests() async {
+    setState(() => _isLoading = true);
+
+    try {
+      final providerType = await ProviderServiceScope.loadProviderType(
+        storageService: _storageService,
+        profileRepository: _profileRepository,
+      );
+      final response = await _requestsRepository.fetchRequests();
+      final visibleRequests = response.requests
+          .where((request) => _isRequestVisibleToProvider(request, providerType))
+          .toList();
+      final myOffers = <String, OfferModel>{};
+      for (final request in visibleRequests) {
+        try {
+          final offer = await _offerRepository.findMyOfferForRequest(request.id);
+          if (offer != null) myOffers[request.id] = offer;
+        } catch (_) {}
+      }
+      if (!mounted) return;
+
+      setState(() {
+        _requests = visibleRequests;
+        _myOffers = myOffers;
+        if (_selectedIndex >= _requests.length) {
+          _selectedIndex = 0;
+        }
+      });
+    } on ProviderRequestsException catch (error) {
+      if (!mounted) return;
+      _showMessage(error.message);
+    } catch (_) {
+      if (!mounted) return;
+      _showMessage('Failed to load requests. Please try again.');
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
+  }
+
+  void _showMessage(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  bool _isRequestVisibleToProvider(
+    ProviderRequestModel request,
+    String? providerType,
+  ) {
+    final trip = request.trip;
+    if (trip != null &&
+        ProviderServiceScope.isFullPackageBooking(
+          trip.bookingMode,
+          trip.needTypes,
+        )) {
+      return true;
+    }
+
+    return ProviderServiceScope.providerHandlesNeedType(
+      providerType,
+      request.needType,
+    );
+  }
+
+  Future<void> _submitProposal(ProviderRequestModel request) async {
+    if (_isProposalBusy) return;
+
+    final existing = _myOffers[request.id];
+    if (existing != null && existing.isPending) {
+      _showMessage('You already submitted a proposal for this request.');
+      return;
+    }
+
+    final submitted = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => SubmitProposalScreen(
+          requestId: request.id,
+          tripTitle: request.trip?.title,
+          needType: request.needType,
+        ),
+      ),
+    );
+    if (submitted == true) _loadRequests();
+  }
+
+  Future<void> _editProposal(ProviderRequestModel request) async {
+    final offer = _myOffers[request.id];
+    if (offer == null) return;
+
+    final updated = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => SubmitProposalScreen(
+          requestId: request.id,
+          tripTitle: request.trip?.title,
+          needType: request.needType,
+          existingOffer: offer,
+        ),
+      ),
+    );
+    if (updated == true) _loadRequests();
+  }
+
+  Future<void> _withdrawProposal(ProviderRequestModel request) async {
+    final offer = _myOffers[request.id];
+    if (offer == null) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Withdraw proposal?'),
+        content: const Text(
+          'Your proposal will be removed from this request.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Withdraw'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _isProposalBusy = true);
+    try {
+      await _offerRepository.updateOfferStatus(
+        offerId: offer.id,
+        status: 'withdrawn',
+      );
+      if (!mounted) return;
+      _showMessage('Proposal withdrawn.');
+      await _loadRequests();
+    } on TripException catch (error) {
+      _showMessage(error.message);
+    } catch (_) {
+      _showMessage('Failed to withdraw proposal.');
+    } finally {
+      if (mounted) setState(() => _isProposalBusy = false);
+    }
+  }
+
+  void _openMessages(String requestId) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => RequestDetailScreen(
+          requestId: requestId,
+          canManage: false,
+        ),
+      ),
+    );
+  }
+
+  String _formatDateRange(String? startDate, String? endDate) {
+    if (startDate == null || startDate.isEmpty) return '—';
+    try {
+      final start = DateTime.parse(startDate);
+      const months = [
+        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+      ];
+      final startStr =
+          '${months[start.month - 1]} ${start.day}, ${start.year}';
+      if (endDate != null && endDate.isNotEmpty) {
+        final end = DateTime.parse(endDate);
+        final endStr =
+            '${months[end.month - 1]} ${end.day}, ${end.year}';
+        return '$startStr - $endStr';
+      }
+      return startStr;
+    } catch (_) {
+      return startDate;
+    }
+  }
+
+  String _statusBadgeLabel(ProviderRequestModel request) {
+    if (request.displayStatusLabel != null &&
+        request.displayStatusLabel!.isNotEmpty) {
+      return request.displayStatusLabel!.toUpperCase();
+    }
+    return request.status.isNotEmpty
+        ? request.status.toUpperCase()
+        : 'REQUEST';
+  }
+
+  String _descriptionText(ProviderRequestModel request) {
+    final message = request.message?.trim();
+    if (message != null && message.isNotEmpty) return message;
+
+    final description = request.trip?.description?.trim();
+    if (description != null && description.isNotEmpty) return description;
+
+    return 'No description provided for this request.';
+  }
+
+  String _requirementsText(ProviderRequestModel request) {
+    final parts = <String>[];
+    if (request.needType.isNotEmpty) {
+      parts.add('Service needed: ${request.needType}.');
+    }
+    final trip = request.trip;
+    if (trip != null && trip.participants > 0) {
+      parts.add('Group size: ${trip.participants} participants.');
+    }
+    if (trip?.location.isNotEmpty == true) {
+      parts.add('Location: ${trip!.location}.');
+    }
+    if (request.offerCounts != null && request.offerCounts!.total > 0) {
+      parts.add(
+        'Offers received: ${request.offerCounts!.total} '
+        '(${request.offerCounts!.submitted} submitted).',
+      );
+    }
+    return parts.isNotEmpty
+        ? parts.join(' ')
+        : 'Review the trip details and submit your proposal.';
+  }
+
+  List<_InfoItem> _infoItems(ProviderRequestModel request) {
+    final trip = request.trip;
+    return [
+      _InfoItem(
+        icon: Icons.calendar_today_outlined,
+        label: 'Date',
+        value: _formatDateRange(trip?.startDate, trip?.endDate),
+      ),
+      _InfoItem(
+        icon: Icons.location_on_outlined,
+        label: 'Location',
+        value: trip?.location.isNotEmpty == true ? trip!.location : '—',
+      ),
+      _InfoItem(
+        icon: Icons.groups_outlined,
+        label: 'Participants',
+        value: trip != null && trip.participants > 0
+            ? '${trip.participants} People'
+            : '—',
+      ),
+      _InfoItem(
+        icon: Icons.category_outlined,
+        label: 'Need Type',
+        value: request.needType.isNotEmpty ? request.needType : '—',
+      ),
+    ];
+  }
 
   void _onNavSelected(int index) {
     if (index == _navIndex) return;
@@ -53,58 +335,97 @@ class _ProviderRequestsScreenState extends State<ProviderRequestsScreen> {
           children: [
             const _ProviderRequestsTopBar(),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const _HeroRequestCard(),
-                    const SizedBox(height: 16),
-                    const _OrganizerBar(),
-                    const SizedBox(height: 16),
-                    const _TripDetailsGrid(),
-                    const SizedBox(height: 24),
-                    Text('Trip Description', style: _PRDesign.sectionHeading),
-                    const SizedBox(height: 10),
-                    Text(
-                      'Looking for an experienced outdoor guide to lead a '
-                      'medium-sized group through the hidden trails of Lake '
-                      'Como. The expedition includes a sunset peak climb '
-                      'followed by a catered alpine dinner.',
-                      style: _PRDesign.bodyText,
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      'Requirements: Professional certification, knowledge of '
-                      'local historical landmarks, and the ability to '
-                      'coordinate transport for the participants from the '
-                      'base camp.',
-                      style: _PRDesign.bodyText,
-                    ),
-                    const SizedBox(height: 24),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 52,
-                      child: ElevatedButton(
-                        onPressed: () {},
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: _PRDesign.primary,
-                          foregroundColor: Colors.white,
-                          elevation: 0,
-                          shadowColor: Colors.transparent,
-                          shape: RoundedRectangleBorder(
-                            borderRadius:
-                                BorderRadius.circular(_PRDesign.buttonRadius),
+              child: _isLoading
+                  ? const Center(child: CircularProgressIndicator())
+                  : _requests.isEmpty
+                      ? Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Text(
+                              'No open requests found.',
+                              style: _PRDesign.bodyText,
+                              textAlign: TextAlign.center,
+                            ),
+                          ),
+                        )
+                      : RefreshIndicator(
+                          onRefresh: _loadRequests,
+                          child: SingleChildScrollView(
+                            physics: const AlwaysScrollableScrollPhysics(),
+                            padding:
+                                const EdgeInsets.fromLTRB(20, 16, 20, 16),
+                            child: Builder(
+                              builder: (context) {
+                                final request = _requests[_selectedIndex];
+                                final trip = request.trip;
+
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    if (_requests.length > 1) ...[
+                                      _RequestSelector(
+                                        requests: _requests,
+                                        selectedIndex: _selectedIndex,
+                                        onSelected: (index) =>
+                                            setState(() => _selectedIndex = index),
+                                      ),
+                                      const SizedBox(height: 16),
+                                    ],
+                                    _HeroRequestCard(
+                                      imageUrl:
+                                          trip?.image ?? _defaultTripImage,
+                                      statusLabel:
+                                          _statusBadgeLabel(request),
+                                      title: trip?.title.isNotEmpty == true
+                                          ? trip!.title
+                                          : 'Untitled Trip',
+                                    ),
+                                    const SizedBox(height: 16),
+                                    _OrganizerBar(
+                                      name: request.organizer?.name.isNotEmpty ==
+                                              true
+                                          ? request.organizer!.name
+                                          : 'Unknown Organizer',
+                                      avatarUrl: request
+                                                  .organizer?.avatar !=
+                                              null
+                                          ? request.organizer!.avatar!
+                                          : _defaultAvatarImage,
+                                      onChat: () => _openMessages(request.id),
+                                    ),
+                                    const SizedBox(height: 16),
+                                    _TripDetailsGrid(
+                                      items: _infoItems(request),
+                                    ),
+                                    const SizedBox(height: 24),
+                                    Text('Trip Description',
+                                        style: _PRDesign.sectionHeading),
+                                    const SizedBox(height: 10),
+                                    Text(
+                                      _descriptionText(request),
+                                      style: _PRDesign.bodyText,
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Text(
+                                      _requirementsText(request),
+                                      style: _PRDesign.bodyText,
+                                    ),
+                                    const SizedBox(height: 24),
+                                    ProposalActionBar(
+                                      myOffer: _myOffers[request.id],
+                                      isBusy: _isProposalBusy,
+                                      onSubmit: () => _submitProposal(request),
+                                      onEdit: () => _editProposal(request),
+                                      onWithdraw: () =>
+                                          _withdrawProposal(request),
+                                    ),
+                                    const SizedBox(height: 8),
+                                  ],
+                                );
+                              },
+                            ),
                           ),
                         ),
-                        child:
-                            Text('Submit Proposal', style: _PRDesign.primaryBtn),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                ),
-              ),
             ),
             _PRBottomNav(
               selectedIndex: _navIndex,
@@ -238,7 +559,7 @@ class _ProviderRequestsTopBar extends StatelessWidget {
               Text('Flunexia', style: _PRDesign.brandName),
               const Spacer(),
               IconButton(
-                onPressed: () {},
+                onPressed: () => openNotifications(context),
                 icon: const Icon(Icons.notifications_outlined),
                 color: _PRDesign.primary,
                 iconSize: 24,
@@ -254,11 +575,71 @@ class _ProviderRequestsTopBar extends StatelessWidget {
   }
 }
 
-class _HeroRequestCard extends StatelessWidget {
-  const _HeroRequestCard();
+class _RequestSelector extends StatelessWidget {
+  const _RequestSelector({
+    required this.requests,
+    required this.selectedIndex,
+    required this.onSelected,
+  });
 
-  static const _imageUrl =
-      'https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=800&q=80';
+  final List<ProviderRequestModel> requests;
+  final int selectedIndex;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 40,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: requests.length,
+        separatorBuilder: (context, index) => const SizedBox(width: 8),
+        itemBuilder: (context, index) {
+          final request = requests[index];
+          final active = index == selectedIndex;
+          final label = request.trip?.title.isNotEmpty == true
+              ? request.trip!.title
+              : 'Request ${index + 1}';
+
+          return GestureDetector(
+            onTap: () => onSelected(index),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: active ? _PRDesign.primary : _PRDesign.card,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: active ? _PRDesign.primary : _PRDesign.border,
+                ),
+              ),
+              child: Text(
+                label,
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                  color: active ? Colors.white : _PRDesign.textDark,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _HeroRequestCard extends StatelessWidget {
+  const _HeroRequestCard({
+    required this.imageUrl,
+    required this.statusLabel,
+    required this.title,
+  });
+
+  final String imageUrl;
+  final String statusLabel;
+  final String title;
 
   @override
   Widget build(BuildContext context) {
@@ -270,7 +651,7 @@ class _HeroRequestCard extends StatelessWidget {
           fit: StackFit.expand,
           children: [
             Image.network(
-              _imageUrl,
+              imageUrl,
               fit: BoxFit.cover,
               errorBuilder: (context, error, stackTrace) => Container(
                 color: const Color(0xFFE4E7EC),
@@ -308,11 +689,11 @@ class _HeroRequestCard extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      Text('ACTIVE REQUEST', style: _PRDesign.activeBadge),
+                      Text(statusLabel, style: _PRDesign.activeBadge),
                     ],
                   ),
                   const SizedBox(height: 6),
-                  Text('Sunset Alpine Expedition', style: _PRDesign.heroTitle),
+                  Text(title, style: _PRDesign.heroTitle),
                 ],
               ),
             ),
@@ -324,7 +705,15 @@ class _HeroRequestCard extends StatelessWidget {
 }
 
 class _OrganizerBar extends StatelessWidget {
-  const _OrganizerBar();
+  const _OrganizerBar({
+    required this.name,
+    required this.avatarUrl,
+    required this.onChat,
+  });
+
+  final String name;
+  final String avatarUrl;
+  final VoidCallback onChat;
 
   @override
   Widget build(BuildContext context) {
@@ -337,12 +726,11 @@ class _OrganizerBar extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const CircleAvatar(
+          CircleAvatar(
             radius: 20,
-            backgroundColor: Color(0xFFE4E7EC),
-            backgroundImage: NetworkImage(
-              'https://images.unsplash.com/photo-1494790108377-be9c29b29330?w=200&q=80',
-            ),
+            backgroundColor: const Color(0xFFE4E7EC),
+            backgroundImage: NetworkImage(avatarUrl),
+            onBackgroundImageError: (exception, stackTrace) {},
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -351,7 +739,7 @@ class _OrganizerBar extends StatelessWidget {
               children: [
                 Text('Organizer', style: _PRDesign.organizerLabel),
                 const SizedBox(height: 2),
-                Text('Sarah Jenkins', style: _PRDesign.organizerName),
+                Text(name, style: _PRDesign.organizerName),
               ],
             ),
           ),
@@ -363,7 +751,7 @@ class _OrganizerBar extends StatelessWidget {
               borderRadius: BorderRadius.circular(12),
             ),
             child: IconButton(
-              onPressed: () {},
+              onPressed: onChat,
               icon: const Icon(Icons.chat_bubble_outline),
               color: _PRDesign.primary,
               iconSize: 20,
@@ -377,30 +765,9 @@ class _OrganizerBar extends StatelessWidget {
 }
 
 class _TripDetailsGrid extends StatelessWidget {
-  const _TripDetailsGrid();
+  const _TripDetailsGrid({required this.items});
 
-  static const _items = [
-    _InfoItem(
-      icon: Icons.calendar_today_outlined,
-      label: 'Date',
-      value: 'Oct 24 - 26, 2024',
-    ),
-    _InfoItem(
-      icon: Icons.location_on_outlined,
-      label: 'Location',
-      value: 'Lake Como, Italy',
-    ),
-    _InfoItem(
-      icon: Icons.groups_outlined,
-      label: 'Participants',
-      value: '12 People',
-    ),
-    _InfoItem(
-      icon: Icons.category_outlined,
-      label: 'Need Type',
-      value: 'Guided Hiking',
-    ),
-  ];
+  final List<_InfoItem> items;
 
   @override
   Widget build(BuildContext context) {
@@ -411,10 +778,10 @@ class _TripDetailsGrid extends StatelessWidget {
         crossAxisCount: 2,
         crossAxisSpacing: 12,
         mainAxisSpacing: 12,
-        childAspectRatio: 1.55,
+        childAspectRatio: 1.4,
       ),
-      itemCount: _items.length,
-      itemBuilder: (context, index) => _InfoCard(item: _items[index]),
+      itemCount: items.length,
+      itemBuilder: (context, index) => _InfoCard(item: items[index]),
     );
   }
 }
@@ -448,10 +815,20 @@ class _InfoCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Icon(item.icon, size: 20, color: _PRDesign.primary),
-          const Spacer(),
+          const SizedBox(height: 8),
           Text(item.label, style: _PRDesign.infoLabel),
           const SizedBox(height: 4),
-          Text(item.value, style: _PRDesign.infoValue),
+          Expanded(
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: Text(
+                item.value,
+                style: _PRDesign.infoValue,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
         ],
       ),
     );
